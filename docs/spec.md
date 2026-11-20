@@ -85,9 +85,33 @@ For example, `set pins, 1` is `0x4001`, `out.at pins, 1` is `0x3801`, `jmp x--, 
 | 2 | X | X |
 | 3 | Y | Y |
 | 4 | PINDIRS: the same window as PINS, 1 = output | NULL: zeros |
-| 5 | DADD: D ← D + (value << SCALE) | FLAGS, zero-extended |
+| 5 | DADD: D ← D + value, unsigned; only OUT shifts it by SCALE (see Deadline adds below) | FLAGS, zero-extended |
 | 6 | PC: jump to the value | reserved |
 | 7 | ISR: its shift count becomes the number of bits written | ISR |
+
+**Deadline adds (DADD).** Destination 5 adds a value to D instead of replacing it, so a program can set each interval itself rather than rely on P. OUT, SET and MOV accept it. ADDI and CRC READ do not: value 5 is reserved there and halts the engine with ILLEGAL.
+
+| Instruction | Adds to D | Range (cycles) | SCALE |
+| --- | --- | --- | --- |
+| `out dadd, n` | The next *n* bits of OSR | 0 to 2^n − 1 | Shifted left by SCALE |
+| `set dadd, imm` | The 8-bit immediate | 0–255 | Not applied |
+| `mov dadd, [op] src` | The 16-bit source, after `~` or `::` | 0–65,535 | Not applied |
+
+- The add is unsigned, so DADD only moves D forward. To pull a schedule back, re-anchor with `time now` or `time start`.
+- SCALE (0–7, host config) is a replay setting. It stretches captured deltas and leaves every other program's timing in exact cycles.
+- DADD is the instruction's own effect on D (timing contract, item 4). A `.at` instruction waits on the old D, then D ← D + value + P. So `set.at dadd, 30` with P = 0 waits until D, then moves D 30 cycles on.
+- With P = 0, a `set dadd` before each `.at` gives every edge its own interval, with no register and no host help. For example, DShot600 (80-cycle bits; a 0 bit falls at 37.5%, a 1 bit at 75%; autopull at 16):
+
+```
+        time   start       ; D <- now (P = 0)
+bit:    set.at pins, 1     ; bit starts at D
+        set    dadd, 30    ; 37.5% of the bit
+        out.at pins, 1     ; a 0 bit falls here, a 1 bit stays high
+        set    dadd, 30    ; 75% of the bit
+        set.at pins, 0     ; a 1 bit falls here
+        set    dadd, 20    ; end of the bit
+        jmp    bit
+```
 
 | Value | JMP condition | Jumps when |
 | --- | --- | --- |
@@ -105,9 +129,9 @@ For example, `set pins, 1` is `0x4001`, `out.at pins, 1` is `0x3801`, `jmp x--, 
 - **JMP** `jmp[.at] [condition,] target`: jumps to an 8-bit address when the condition holds. A taken jump costs one extra cycle. `!txe` lets a transmitter go straight to the next frame without re-anchoring its schedule (see the UART example).
 - **WAIT** `wait[.to] polarity, source, index`: stalls until a signal equals the polarity (0 or 1). Source 0 is pin P*index* (0–15; the output-only P12–P15 read back what they drive). Source 1 is shared event *index* (0–3; 4–15 are reserved); a wait for 1 clears the event as it ends, so the next wait needs a new RAISE. Source 2 is the synchronised PPS input, with the index ignored, and source 3 is reserved. With `.to`, the wait also ends when the counter reaches D: TIMEOUT is set if it ended on D and cleared if it ended on the signal. D is not advanced either way.
 - **IN** `in[.at] source, count`: shifts *count* bits (1–16) from the source into ISR, starting at the IN window's base pin for PINS. With autopush on, a full ISR then moves to the RX FIFO, stalling while the FIFO is full.
-- **OUT** `out[.at] destination, count`: shifts *count* bits out of OSR to the destination (table above). With autopull on, an empty OSR first refills from the TX FIFO, stalling while the FIFO is empty. `out null` discards bits, and `out dadd` is what lets replay run as an ordinary program (see Match-and-act and replay).
-- **SET** `set[.at] destination, value`: writes an 8-bit immediate, zero-extended. PINS and PINDIRS reach up to 8 pins of the SET window. `set.at pins` is the usual way to make a clock edge or start bit on an exact cycle.
-- **MOV** `mov[.at] destination, [operation] source`: copies a 16-bit value, unchanged (0), inverted (1, written `~`) or bit-reversed (2, written `::`); operation 3 is reserved. Unlike OUT and IN it does not shift OSR or ISR. `mov osr, x` reloads OSR without the TX FIFO, for example to send the same word again.
+- **OUT** `out[.at] destination, count`: shifts *count* bits out of OSR to the destination (table above). With autopull on, an empty OSR first refills from the TX FIFO, stalling while the FIFO is empty. `out null` discards bits, and `out dadd` is what lets replay run as an ordinary program (see Match-and-act and replay). It is the only DADD write that SCALE shifts.
+- **SET** `set[.at] destination, value`: writes an 8-bit immediate, zero-extended. PINS and PINDIRS reach up to 8 pins of the SET window. DADD adds the immediate (0–255) to D, unscaled. `set.at pins` is the usual way to make a clock edge or start bit on an exact cycle.
+- **MOV** `mov[.at] destination, [operation] source`: copies a 16-bit value, unchanged (0), inverted (1, written `~`) or bit-reversed (2, written `::`); operation 3 is reserved. Unlike OUT and IN it does not shift OSR or ISR. To DADD, it adds the 16-bit result to D, unscaled. `mov osr, x` reloads OSR without the TX FIFO, for example to send the same word again.
 - **PUSH / PULL** `push [iffull] [block]`, `pull [ifempty] [block]`: PUSH moves ISR into the RX FIFO and clears ISR; PULL loads OSR from the TX FIFO. With block, they stall while the FIFO is full (PUSH) or empty (PULL); without it, they do nothing in that case. `iffull` / `ifempty` make them do nothing unless ISR has reached the autopush threshold, or OSR the autopull threshold.
 - **TIME** `time[.at] flags`: manages the deadline. Any mix of flags is allowed, applied in this order: STAMP logs the current time and X to the stream; SETP loads P from {Y\[7:0\], X}; NOW sets D to the current time; ADD adds P to D. The assembler also accepts `start` (NOW + ADD, so D ← now + P, which anchors a schedule), `adv` (ADD) and `waitd`, which is `time.at` with no flags: wait until D, then D += P.
 - **EVT** `evt[.at] raise|clear, mask [, irq]`: sets or clears any of the four shared event flags at once. Both engines see them, WAIT waits on them and the matcher can raise them. With IRQ it also raises the host IRQ (if enabled in IRQ\_EN); an empty mask with IRQ just interrupts the host.
@@ -118,7 +142,7 @@ For example, `set pins, 1` is `0x4001`, `out.at pins, 1` is `0x3801`, `jmp x--, 
 
 Every guarantee is stated in cycles of `clk`. Firmware and tests rely on these, and the formal proofs check them.
 
-1. **Issue:** each instruction takes 1 cycle, and one that changes PC (a taken JMP, or a write to PC) takes 2. Program SRAM reads are synchronous, so a jump costs one bubble. Only stalls add more.
+1. **Issue:** each instruction takes 1 cycle, and one that changes PC (a taken JMP, or a write to PC) takes 2. Program SRAM reads are synchronous, so the next address must be ready a cycle ahead; a new PC is registered before it reaches the SRAM, keeping the SRAM-output-to-SRAM-address path out of the timing, so the word fetched in between is discarded and a jump costs one bubble. Only stalls add more.
 2. **Deadline actions:** a `.at` instruction stalls until the cycle where the counter reaches D and acts on that cycle; a pin change reaches the pad one cycle later (a fixed output latency of 1). If the instruction also has to wait for a FIFO, it acts on the first cycle at or after D when the FIFO allows.
 3. **Wrap-safe compare:** D counts as reached when (counter − D), read as signed 32-bit, is ≥ 0. Deadlines can sit up to 2^31 cycles (44.7 s) ahead.
 4. **Advance:** after each `.at` instruction, D ← D + P, applied after the instruction's own effect on D. With P = 0, D stays put.
@@ -177,7 +201,7 @@ loop:   pull   block       ; next replay word
         jmp    loop
 ```
 
-- SCALE (0–7, host config) stretches the playback by 2^SCALE.
+- SCALE (0–7, host config) stretches the playback by 2^SCALE. It applies only to OUT's DADD, so SET and MOV deadline adds stay in exact cycles.
 - Edges in a replay can be no closer than the loop time, about 5 cycles (104 ns). Closer edges arrive late and get flagged.
 - Jitter injection is left for later; a small LFSR added to DADD would do it.
 
@@ -212,7 +236,7 @@ The host (the demo board's RP2040) talks SPI mode 0, MSB first, at up to 6 MHz. 
 | `0x0A` | PPS\_COUNT | PPS edges seen |
 | `0x0B`, `0x0C` | PPS\_OUT\_AT | Counter value for the next PPS\_OUT pulse |
 | `0x10`–`0x12` | MATCH\_PATTERN, MATCH\_MASK, MATCH\_CFG | Pattern, mask, length, source engine, actions, re-arm, TRIG width |
-| `0x20`+ / `0x40`+ | E0 / E1 block | PINCFG, SHIFTCFG (directions, thresholds, late policy, SCALE), OD\_MASK, P, D, CRC\_POLY, CRC\_INIT, PC, X, Y, FLAGS, FIFO levels |
+| `0x20`+ / `0x40`+ | E0 / E1 block | PINCFG, SHIFTCFG (directions, thresholds, late policy, SCALE for `out dadd`), OD\_MASK, P, D, CRC\_POLY, CRC\_INIT, PC, X, Y, FLAGS, FIFO levels |
 
 D and PC are writable only while that engine is halted; X, Y, FLAGS and FIFO levels are read-only debug views.
 

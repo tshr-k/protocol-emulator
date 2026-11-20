@@ -1,6 +1,6 @@
 """Instruction set: opcodes, operand encodings, instruction dataclasses, encode()/decode().
 
-Encoding (spec, "Engine"):
+Encoding:
 
      15      12   11   10    8   7                0
     [  opcode  ] [.at] [   A   ] [        B        ]
@@ -23,16 +23,16 @@ class Opcode(IntEnum):
     """Bits 15:12. Values 0xB-0xF are reserved."""
 
     JMP = 0x0        # A: JmpCond         B: address
-    WAIT = 0x1       # A: polarity, WaitSource   B[3:0]: index
-    IN = 0x2         # A: Source          B[3:0]: bit count (0 = 16)
+    WAIT = 0x1       # A: polarity, WaitSrc   B[3:0]: index
+    IN = 0x2         # A: Src             B[3:0]: bit count (0 = 16)
     OUT = 0x3        # A: OutDest         B[3:0]: bit count (0 = 16)
     SET = 0x4        # A: Dest            B: 8-bit immediate
-    MOV = 0x5        # A: Dest            B[4:3]: MovOp, B[2:0]: Source
+    MOV = 0x5        # A: Dest            B[4:3]: MovOp, B[2:0]: Src
     PUSH_PULL = 0x6  # A: PushPullOp      B: PushPullFlag
     TIME = 0x7       # A: 0               B: TimeFlag
     EVT = 0x8        # A: EvtOp           B: EvtFlag
     ADDI = 0x9       # A: Dest (X or Y)   B: signed 8-bit immediate
-    CRC = 0xA        # A: Dest (READ)     B[4:3]: CrcSource, B[2:0]: CrcFlag
+    CRC = 0xA        # A: Dest (READ)     B[4:3]: CrcSrc, B[2:0]: CrcFlag
 
 
 class JmpCond(IntEnum):
@@ -48,7 +48,7 @@ class JmpCond(IntEnum):
     MATCH = 7    # MATCH is set; the jump clears it
 
 
-class WaitSource(IntEnum):
+class WaitSrc(IntEnum):
     """WAIT source, bits 9:8 (bit 10 is the polarity). Value 3 is reserved."""
 
     PIN = 0    # index = pin P0-P15
@@ -59,7 +59,7 @@ class WaitSource(IntEnum):
 class Dest(IntEnum):
     """Destination, bits 10:8, shared by OUT, SET, MOV, ADDI and CRC READ.
 
-    PINS, OSR, X, Y and ISR have the same values as in `Source`.
+    PINS, OSR, X, Y and ISR have the same values as in `Src`.
     """
 
     PINS = 0     # the instruction's pin window (OUT window for OUT and MOV, SET window for SET)
@@ -67,7 +67,7 @@ class Dest(IntEnum):
     X = 2
     Y = 3
     PINDIRS = 4  # same window as PINS, 1 = output
-    DADD = 5     # D <- D + (value << SCALE)
+    DADD = 5     # D <- D + value, unsigned (D only moves forward); OUT also shifts it left by SCALE
     PC = 6       # jump to the value
     ISR = 7      # shift count becomes the number of bits written
 
@@ -92,7 +92,7 @@ ADDI_DESTS = frozenset({Dest.X, Dest.Y})
 CRC_READ_DESTS = frozenset({Dest.X, Dest.Y, Dest.OSR, Dest.ISR})
 
 
-class Source(IntEnum):
+class Src(IntEnum):
     """Source, shared by IN (bits 10:8) and MOV (bits 2:0). Value 6 is reserved."""
 
     PINS = 0   # the IN window
@@ -158,14 +158,14 @@ class EvtFlag(IntFlag):
 
 
 class CrcFlag(IntFlag):
-    """CRC flags, bits 2:0, applied in this order: READ, RESET (then CrcSource)."""
+    """CRC flags, bits 2:0, applied in this order: READ, RESET (then CrcSrc)."""
 
     RESET = 1 << 0  # load CRC_INIT
     READ = 1 << 1   # copy 16 bits of the CRC to the destination in A
     HIGH = 1 << 2   # READ takes bits 31:16 instead of 15:0
 
 
-class CrcSource(IntEnum):
+class CrcSrc(IntEnum):
     """CRC feed source, bits 4:3. A nonzero value takes effect from then on."""
 
     KEEP = 0  # leave the current feed unchanged
@@ -189,7 +189,7 @@ def _check_range(name: str, value: int, lo: int, hi: int) -> None:
 
 
 @dataclass(frozen=True)
-class Jmp:
+class JmpInstr:
     OPCODE: ClassVar[Opcode] = Opcode.JMP
 
     cond: JmpCond
@@ -201,30 +201,30 @@ class Jmp:
 
 
 @dataclass(frozen=True)
-class Wait:
+class WaitInstr:
     OPCODE: ClassVar[Opcode] = Opcode.WAIT
 
     polarity: int  # 0 or 1
-    source: WaitSource
+    src: WaitSrc
     index: int  # pin 0-15, event 0-3, ignored for PPS (0)
     to: bool = False
 
     def __post_init__(self) -> None:
         _check_range("polarity", self.polarity, 0, 1)
-        match self.source:
-            case WaitSource.PIN:
+        match self.src:
+            case WaitSrc.PIN:
                 _check_range("pin index", self.index, 0, 15)
-            case WaitSource.EVENT:
+            case WaitSrc.EVENT:
                 _check_range("event index", self.index, 0, 3)
-            case WaitSource.PPS:
+            case WaitSrc.PPS:
                 _check_range("PPS index", self.index, 0, 0)
 
 
 @dataclass(frozen=True)
-class In:
+class InInstr:
     OPCODE: ClassVar[Opcode] = Opcode.IN
 
-    source: Source
+    src: Src
     count: int  # 1-16 bits
     at: bool = False
 
@@ -233,7 +233,7 @@ class In:
 
 
 @dataclass(frozen=True)
-class Out:
+class OutInstr:
     OPCODE: ClassVar[Opcode] = Opcode.OUT
 
     dest: OutDest
@@ -245,7 +245,7 @@ class Out:
 
 
 @dataclass(frozen=True)
-class Set:
+class SetInstr:
     OPCODE: ClassVar[Opcode] = Opcode.SET
 
     dest: Dest
@@ -257,17 +257,17 @@ class Set:
 
 
 @dataclass(frozen=True)
-class Mov:
+class MovInstr:
     OPCODE: ClassVar[Opcode] = Opcode.MOV
 
     dest: Dest
-    source: Source
+    src: Src
     op: MovOp = MovOp.NONE
     at: bool = False
 
 
 @dataclass(frozen=True)
-class Push:
+class PushInstr:
     OPCODE: ClassVar[Opcode] = Opcode.PUSH_PULL
 
     block: bool = True
@@ -276,7 +276,7 @@ class Push:
 
 
 @dataclass(frozen=True)
-class Pull:
+class PullInstr:
     OPCODE: ClassVar[Opcode] = Opcode.PUSH_PULL
 
     block: bool = True
@@ -285,7 +285,7 @@ class Pull:
 
 
 @dataclass(frozen=True)
-class Time:
+class TimeInstr:
     OPCODE: ClassVar[Opcode] = Opcode.TIME
 
     flags: TimeFlag = TimeFlag(0)  # noqa: RUF009 (immutable); no flags + at = `waitd`
@@ -293,7 +293,7 @@ class Time:
 
 
 @dataclass(frozen=True)
-class Evt:
+class EvtInstr:
     OPCODE: ClassVar[Opcode] = Opcode.EVT
 
     op: EvtOp
@@ -302,7 +302,7 @@ class Evt:
 
 
 @dataclass(frozen=True)
-class Addi:
+class AddiInstr:
     OPCODE: ClassVar[Opcode] = Opcode.ADDI
 
     dest: Dest  # X or Y
@@ -316,11 +316,11 @@ class Addi:
 
 
 @dataclass(frozen=True)
-class Crc:
+class CrcInstr:
     OPCODE: ClassVar[Opcode] = Opcode.CRC
 
     flags: CrcFlag = CrcFlag(0)  # noqa: RUF009 (immutable)
-    source: CrcSource = CrcSource.KEEP
+    src: CrcSrc = CrcSrc.KEEP
     dest: Dest | None = None  # READ destination: X, Y, OSR or ISR; None without READ
     at: bool = False
 
@@ -333,7 +333,10 @@ class Crc:
             raise ValueError("CRC destination is only used with READ")
 
 
-Instr = Jmp | Wait | In | Out | Set | Mov | Push | Pull | Time | Evt | Addi | Crc
+Instr = (
+    JmpInstr | WaitInstr | InInstr | OutInstr | SetInstr | MovInstr | PushInstr | PullInstr
+    | TimeInstr | EvtInstr | AddiInstr | CrcInstr
+)
 
 
 
@@ -361,33 +364,33 @@ def _pack(opcode: Opcode, bit11: bool, a: int, b: int) -> int:
 def encode(instr: Instr) -> int:
     """Encode an instruction as its 16-bit word. Bits the hardware ignores are written as 0."""
     match instr:
-        case Jmp():
+        case JmpInstr():
             a, b = instr.cond, instr.addr
-        case Wait():
-            return _pack(Opcode.WAIT, instr.to, (instr.polarity << 2) | instr.source, instr.index)
-        case In():
-            a, b = instr.source, instr.count & _COUNT_MASK  # 16 encodes as 0
-        case Out():
+        case WaitInstr():
+            return _pack(Opcode.WAIT, instr.to, (instr.polarity << 2) | instr.src, instr.index)
+        case InInstr():
+            a, b = instr.src, instr.count & _COUNT_MASK  # 16 encodes as 0
+        case OutInstr():
             a, b = instr.dest, instr.count & _COUNT_MASK  # 16 encodes as 0
-        case Set():
+        case SetInstr():
             a, b = instr.dest, instr.value
-        case Mov():
-            a, b = instr.dest, (instr.op << 3) | instr.source
-        case Push():
+        case MovInstr():
+            a, b = instr.dest, (instr.op << 3) | instr.src
+        case PushInstr():
             flags = (PushPullFlag.BLOCK if instr.block else 0) | (PushPullFlag.IF if instr.iffull else 0)
             a, b = PushPullOp.PUSH, flags
-        case Pull():
+        case PullInstr():
             flags = (PushPullFlag.BLOCK if instr.block else 0) | (PushPullFlag.IF if instr.ifempty else 0)
             a, b = PushPullOp.PULL, flags
-        case Time():
+        case TimeInstr():
             a, b = 0, instr.flags
-        case Evt():
+        case EvtInstr():
             a, b = instr.op, instr.flags
-        case Addi():
+        case AddiInstr():
             a, b = instr.dest, instr.value & _B_MASK  # two's complement
-        case Crc():
+        case CrcInstr():
             a = instr.dest if instr.dest is not None else 0
-            b = (instr.source << 3) | instr.flags
+            b = (instr.src << 3) | instr.flags
     return _pack(instr.OPCODE, instr.at, a, b)
 
 
@@ -409,35 +412,35 @@ def decode(word: int) -> Instr:
     try:
         match Opcode(word >> _OPCODE_SHIFT):
             case Opcode.JMP:
-                return Jmp(JmpCond(a), b, at=bit11)
+                return JmpInstr(JmpCond(a), b, at=bit11)
             case Opcode.WAIT:
-                source = WaitSource(a & 0b11)
-                index = 0 if source is WaitSource.PPS else word & _COUNT_MASK  # PPS ignores it
-                return Wait(a >> 2, source, index, to=bit11)
+                src = WaitSrc(a & 0b11)
+                index = 0 if src is WaitSrc.PPS else word & _COUNT_MASK  # PPS ignores it
+                return WaitInstr(a >> 2, src, index, to=bit11)
             case Opcode.IN:
-                return In(Source(a), count, at=bit11)
+                return InInstr(Src(a), count, at=bit11)
             case Opcode.OUT:
-                return Out(OutDest(a), count, at=bit11)
+                return OutInstr(OutDest(a), count, at=bit11)
             case Opcode.SET:
-                return Set(Dest(a), b, at=bit11)
+                return SetInstr(Dest(a), b, at=bit11)
             case Opcode.MOV:
-                return Mov(Dest(a), Source(b & 0b111), MovOp((b >> 3) & 0b11), at=bit11)
+                return MovInstr(Dest(a), Src(b & 0b111), MovOp((b >> 3) & 0b11), at=bit11)
             case Opcode.PUSH_PULL:
                 flags = PushPullFlag(b & 0b11)
                 block = PushPullFlag.BLOCK in flags
                 cond = PushPullFlag.IF in flags
                 if PushPullOp(a) is PushPullOp.PUSH:
-                    return Push(block, iffull=cond, at=bit11)
-                return Pull(block, ifempty=cond, at=bit11)
+                    return PushInstr(block, iffull=cond, at=bit11)
+                return PullInstr(block, ifempty=cond, at=bit11)
             case Opcode.TIME:
-                return Time(TimeFlag(b & 0xF), at=bit11)
+                return TimeInstr(TimeFlag(b & 0xF), at=bit11)
             case Opcode.EVT:
-                return Evt(EvtOp(a), EvtFlag(b & 0x1F), at=bit11)
+                return EvtInstr(EvtOp(a), EvtFlag(b & 0x1F), at=bit11)
             case Opcode.ADDI:
-                return Addi(Dest(a), b - 0x100 if b & 0x80 else b, at=bit11)  # sign extend
+                return AddiInstr(Dest(a), b - 0x100 if b & 0x80 else b, at=bit11)  # sign extend
             case Opcode.CRC:
                 flags = CrcFlag(b & 0b111)
                 dest = Dest(a) if CrcFlag.READ in flags else None  # A is ignored without READ
-                return Crc(flags, CrcSource((b >> 3) & 0b11), dest, at=bit11)
+                return CrcInstr(flags, CrcSrc((b >> 3) & 0b11), dest, at=bit11)
     except ValueError as e:
         raise IllegalInstruction(f"{word:#06x}: {e}") from e
