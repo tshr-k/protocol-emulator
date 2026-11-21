@@ -1,6 +1,23 @@
 name: test
 on: [push, workflow_dispatch]
 jobs:
+  model:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Setup python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install Python packages
+        run: pip install -r test/requirements.txt
+
+      - name: Run model tests
+        run: python -m pytest
+
   test:
     runs-on: ubuntu-24.04
     steps:
@@ -20,7 +37,7 @@ jobs:
       - name: Setup python
         uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Install Python packages
         shell: bash

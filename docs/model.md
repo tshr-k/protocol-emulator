@@ -2,7 +2,7 @@
 
 ## Structure
 
-Each file is one part of the spec, with the cycle-stepped core small and everything else built around it:
+Each file is one part of the spec, with the cycle-stepped core small and everything else built around it. Each module has its own `tests/test_<module>.py`, run with `pytest` from the repo root:
 
 ```
 model/
@@ -15,6 +15,7 @@ model/
   crc.py       reference CRC/LFSR
   trace.py     pin-event traces, diffing, VCD export
   peers/       reference devices: UART, SPI flash, I2C EEPROM
+  tests/       pytest, one test_<module>.py per module, plus end-to-end program tests
 ```
 
 ## Principles

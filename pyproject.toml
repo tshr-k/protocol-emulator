@@ -1,0 +1,13 @@
+[project]
+name = "protocol-emulator-model"
+version = "0.0.0"
+description = "Python golden model and assembler for the protocol emulator"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["model/tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
