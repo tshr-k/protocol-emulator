@@ -5,10 +5,11 @@
 Each file is one part of the spec, with the cycle-stepped core small and everything else built around it. Each module has its own `tests/test_<module>.py`, run with `pytest` from the repo root:
 
 ```
+programs/      .asm sources shared by the model tests, the RTL tests and the host
 model/
   consts.py    timing-contract constants (input latency 2, output 1, taken JMP, ...)
   isa.py       opcodes, instruction dataclasses, encode()/decode()
-  asm.py       assembler: labels, .at/.to, config directives (period table, pin windows)
+  asm.py       assembler and disassembler: labels, .at/.to, config directives (P, pin windows, shift and autopull/autopush settings)
   engine.py    one engine's architectural state + tick()
   chip.py      counter, 2 engines, pin resolution, capture, matcher, buffer, host API
   stream.py    stream record encode/decode (shared with host tools)

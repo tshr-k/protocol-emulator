@@ -74,7 +74,7 @@ Host-written config per engine: OUT, SET and IN pin windows (base + count), the 
 | `A` | CRC | `.at` | READ destination (X, Y, OSR or ISR only) | \[4:3\] SRC, \[2\] HIGH, \[1\] READ, \[0\] RESET |
 | `B`–`F` | reserved | — | — | Room for line-coding ops later |
 
-For example, `set pins, 1` is `0x4001`, `out.at pins, 1` is `0x3801`, `jmp x--, 5` is `0x0205`, `pull block` is `0x6101` and `time start` is `0x700C`.
+For example, `set pins, 1` is `0x4001`, `out.at pins, 1` is `0x3801`, `jmp x--, 5` is `0x0205`, `pull` is `0x6101` and `time start` is `0x700C`.
 
 **Shared operand encodings.** OUT, SET, MOV, ADDI and CRC READ share one destination numbering, and IN and MOV share one source numbering. PINS, OSR, X, Y and ISR have the same value in both, so the decoder can route the field straight to the register file. OUT is the one exception: shifting OSR back into itself is meaningless, so for OUT value 1 means NULL.
 
@@ -132,11 +132,11 @@ bit:    set.at pins, 1     ; bit starts at D
 - **OUT** `out[.at] destination, count`: shifts *count* bits out of OSR to the destination (table above). With autopull on, an empty OSR first refills from the TX FIFO, stalling while the FIFO is empty. `out null` discards bits, and `out dadd` is what lets replay run as an ordinary program (see Match-and-act and replay). It is the only DADD write that SCALE shifts.
 - **SET** `set[.at] destination, value`: writes an 8-bit immediate, zero-extended. PINS and PINDIRS reach up to 8 pins of the SET window. DADD adds the immediate (0–255) to D, unscaled. `set.at pins` is the usual way to make a clock edge or start bit on an exact cycle.
 - **MOV** `mov[.at] destination, [operation] source`: copies a 16-bit value, unchanged (0), inverted (1, written `~`) or bit-reversed (2, written `::`); operation 3 is reserved. Unlike OUT and IN it does not shift OSR or ISR. To DADD, it adds the 16-bit result to D, unscaled. `mov osr, x` reloads OSR without the TX FIFO, for example to send the same word again.
-- **PUSH / PULL** `push [iffull] [block]`, `pull [ifempty] [block]`: PUSH moves ISR into the RX FIFO and clears ISR; PULL loads OSR from the TX FIFO. With block, they stall while the FIFO is full (PUSH) or empty (PULL); without it, they do nothing in that case. `iffull` / `ifempty` make them do nothing unless ISR has reached the autopush threshold, or OSR the autopull threshold.
+- **PUSH / PULL** `push [iffull] [nowait]`, `pull [ifempty] [nowait]`: PUSH moves ISR into the RX FIFO and clears ISR; PULL loads OSR from the TX FIFO. By default they stall while the FIFO is full (PUSH) or empty (PULL); with `nowait` they act now or not at all, doing nothing in that case. `iffull` / `ifempty` make them do nothing unless ISR has reached the autopush threshold, or OSR the autopull threshold.
 - **TIME** `time[.at] flags`: manages the deadline. Any mix of flags is allowed, applied in this order: STAMP logs the current time and X to the stream; SETP loads P from {Y\[7:0\], X}; NOW sets D to the current time; ADD adds P to D. The assembler also accepts `start` (NOW + ADD, so D ← now + P, which anchors a schedule), `adv` (ADD) and `waitd`, which is `time.at` with no flags: wait until D, then D += P.
 - **EVT** `evt[.at] raise|clear, mask [, irq]`: sets or clears any of the four shared event flags at once. Both engines see them, WAIT waits on them and the matcher can raise them. With IRQ it also raises the host IRQ (if enabled in IRQ\_EN); an empty mask with IRQ just interrupts the host.
 - **ADDI** `addi[.at] x|y, value`: adds a signed 8-bit immediate (−128 to 127) to X or Y, wrapping at 16 bits.
-- **CRC** `crc[.at] flags [, destination]`: controls the engine's LFSR, applying its flags in this order. READ copies 16 bits of the CRC (bits 15:0, or 31:16 with HIGH) to X, Y, OSR or ISR; without READ, bits 10:8 are ignored. RESET loads CRC\_INIT. A nonzero SRC chooses what feeds it from then on: 1 = bits shifted through OSR, 2 = through ISR, 3 = nothing (the value after reset). `crc read|reset, x` finishes one frame and starts the next in one instruction.
+- **CRC** `crc[.at] flags [, destination]`: controls the engine's LFSR, applying its flags in this order. READ copies 16 bits of the CRC (bits 15:0, or 31:16 with HIGH) to X, Y, OSR or ISR; without READ, bits 10:8 are ignored. RESET loads CRC\_INIT. A nonzero SRC chooses what feeds it from then on: 1 = bits shifted through OSR, 2 = through ISR, 3 = nothing (the value after reset). The assembler writes these as the flags `osr`, `isr` and `off`: `crc reset|osr` starts a frame fed from OSR. `crc read|reset, x` finishes one frame and starts the next in one instruction.
 
 ## Timing contract
 
@@ -195,7 +195,7 @@ The host turns a capture into 16-bit replay words: delta cycles in the high byte
 
 ```
         time   start       ; D <- now (P = 0, so .at never moves D itself)
-loop:   pull   block       ; next replay word
+loop:   pull               ; next replay word
         out    dadd, 8     ; D += delta << SCALE
         out.at pins, 8     ; pins change exactly at D
         jmp    loop
@@ -248,7 +248,7 @@ The config is P = 417 cycles (48 MHz / 115,200 = 416.67, so 0.08% slow), OUT and
 
 ```
         set    pins, 1     ; line idles high
-idle:   pull   block       ; wait for the next byte
+idle:   pull               ; wait for the next byte
         time   start       ; D <- now + P: re-anchor after idle time
 frame:  set    x, 7        ; 8 data bits
         set.at pins, 0     ; start bit at D, then D += P
@@ -258,7 +258,7 @@ bit:    out.at pins, 1     ; data bit at D, then D += P
         jmp    !txe, next  ; another byte queued: keep the schedule
         time.at            ; hold the stop bit for a full period
         jmp    idle
-next:   pull   block
+next:   pull
         jmp    frame
 ```
 
