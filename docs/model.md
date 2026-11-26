@@ -13,7 +13,6 @@ model/
   engine.py    one engine's architectural state + tick()
   chip.py      counter, 2 engines, pin resolution, capture, matcher, buffer, host API
   stream.py    stream record encode/decode (shared with host tools)
-  crc.py       reference CRC/LFSR
   trace.py     pin-event traces, diffing, VCD export
   peers/       reference devices: UART, SPI flash, I2C EEPROM
   tests/       pytest, one test_<module>.py per module, plus end-to-end program tests

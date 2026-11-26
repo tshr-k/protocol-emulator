@@ -35,17 +35,17 @@ Two identical engines (E0, E1), each a small PIO-like machine with 16-bit instru
 | --- | --- | --- |
 | PC | 8 | Program counter into a 256-word program memory |
 | X, Y | 16 each | Scratch and loop counters |
-| OSR | 16 + count | Output shift register; autopull from the TX FIFO at a threshold |
+| OSR | 16 + count | Output shift register; autopull from the TX FIFO at a threshold. It comes out of reset empty, so with autopull on it refills as soon as the TX FIFO has a word |
 | ISR | 16 + count | Input shift register; autopush to the RX FIFO at a threshold |
 | D | 32 | Next deadline, compared against the low 32 bits of the cycle counter |
-| P | 24 | Period added to D after every `.at` action |
-| FLAGS | 8 | LATE, TIMEOUT, MATCH, and four shared event flags |
-| CRC | 32 | LFSR fed by every bit shifted through OSR or ISR, with a host-set polynomial and initial value. Parity is its 1-bit case |
-| TX / RX FIFO | 4 × 16 each | To and from the host |
+| P | 24 | Period added to D after every `.at` action. TIME SETP and the host both write it; the host is the master, so a host write always replaces it |
+| FLAGS | 8 | [3:0] the four shared events (same bit order as the EVT mask), [4] LATE, [5] TIMEOUT, [6] MATCH, [7] reads 0. This is what MOV source FLAGS reads |
+| CRC | 32 | LFSR fed by every bit shifted through OSR or ISR, with a host-set polynomial and initial value. It shifts right (reflected form): feedback = CRC[0] XOR bit, then CRC ← (CRC >> 1) XOR (feedback ? POLY : 0). A w-bit CRC uses the low w bits; parity is its 1-bit case (POLY = 1) |
+| TX / RX FIFO | 4 × 16 each | To and from the host. A word the host writes to TX is visible to the engine on the cycle it is written, like a write-through register file |
 
 Host-written config per engine: OUT, SET and IN pin windows (base + count), the JMP pin, the open-drain mask, shift directions, autopull/autopush thresholds, and the late policy (flag or halt).
 
-**How data moves.** Words from the host arrive in the TX FIFO. PULL, or autopull once the output shift register (OSR) has shifted out a host-set number of bits, loads the next word into OSR, and OUT shifts 1–16 bits at a time out of OSR to pins or a register. In the other direction, IN shifts 1–16 bits from pins or a register into the input shift register (ISR), and PUSH, or autopush at a threshold, moves ISR into the RX FIFO for the host. Each shift register's direction (MSB or LSB first) is host config. Pins are reached through windows: an n-bit OUT, SET or IN touches pins base to base + n − 1 of its window, so one program works on whichever pins the host maps it to.
+**How data moves.** Words from the host arrive in the TX FIFO. PULL, or autopull once the output shift register (OSR) has shifted out a host-set number of bits, loads the next word into OSR, and OUT shifts 1–16 bits at a time out of OSR to pins or a register. In the other direction, IN shifts 1–16 bits from pins or a register into the input shift register (ISR), and PUSH, or autopush at a threshold, moves ISR into the RX FIFO for the host. Each shift register's direction (MSB or LSB first) is host config. Pins are reached through windows: each window is a base pin and a count, so one program works on whichever pins the host maps it to. An n-bit OUT drives the first min(n, count) pins of its window, SET and MOV drive the whole window, an n-bit IN reads n pins starting at the IN window's base, and MOV from PINS reads the whole IN window. Pin numbers wrap from P15 to P0. FIFO words are right-aligned: a push shifts a right-shifting ISR down by 16 − count, so an 8-bit UART byte lands in bits 7:0, and a pull into a left-shifting OSR shifts the word up by 16 − the autopull threshold (16 with autopull off), so the first bit out is bit threshold − 1. The threshold only triggers the refill: an OUT that crosses it keeps shifting the same 16-bit word, as on PIO.
 
 **Instruction format**
 
@@ -57,7 +57,7 @@ Host-written config per engine: OUT, SET and IN pin windows (base + count), the 
 - **A (bits 10:8)** is a selector: the JMP condition, a destination or source, or a sub-operation.
 - **B (bits 7:0)** is data: the JMP address, an 8-bit immediate, a bit count in bits 3:0 (0 means 16), a second selector, or a set of flags.
 - **Bit 11** is `.at` on every instruction except WAIT, where it is `.to`. A `.at` instruction waits until the counter reaches D, acts on that cycle, then adds P to D (timing contract, items 2–5). Any instruction can be timed: `set.at` for a pin edge, `evt.at` to wake the other engine on an exact cycle, `time.at stamp` to log exactly at D.
-- Bits shown as 0 are ignored by the hardware, and the assembler writes them as 0. Reserved opcodes and reserved field values halt the engine and set ILLEGAL in STATUS.
+- Bits shown as 0 are ignored by the hardware, and the assembler writes them as 0. Reserved opcodes and reserved field values halt the engine and set ILLEGAL in the engine's ERR register.
 
 | Op | Instruction | Bit 11 | Bits 10:8 | Bits 7:0 |
 | --- | --- | --- | --- | --- |
@@ -87,9 +87,9 @@ For example, `set pins, 1` is `0x4001`, `out.at pins, 1` is `0x3801`, `jmp x--, 
 | 4 | PINDIRS: the same window as PINS, 1 = output | NULL: zeros |
 | 5 | DADD: D ← D + value, unsigned; only OUT shifts it by SCALE (see Deadline adds below) | FLAGS, zero-extended |
 | 6 | PC: jump to the value | reserved |
-| 7 | ISR: its shift count becomes the number of bits written | ISR |
+| 7 | ISR: its shift count becomes the number of bits written (n for OUT, 8 for SET, 16 for MOV and CRC READ) | ISR |
 
-**Deadline adds (DADD).** Destination 5 adds a value to D instead of replacing it, so a program can set each interval itself rather than rely on P. OUT, SET and MOV accept it. ADDI and CRC READ do not: value 5 is reserved there and halts the engine with ILLEGAL.
+**Deadline adds (DADD).** Destination 5 adds a value to D instead of replacing it, so a program can set each interval itself rather than rely on P. OUT, SET and MOV accept it. ADDI and CRC READ do not: value 5 is reserved there and halts the engine with ILLEGAL. ADDI's immediate is signed, so it could move D backwards, which DADD never does, and `set dadd` already covers 0–255. A CRC value is not a time interval, so adding one to D has no use.
 
 | Instruction | Adds to D | Range (cycles) | SCALE |
 | --- | --- | --- | --- |
@@ -126,15 +126,15 @@ bit:    set.at pins, 1     ; bit starts at D
 
 **What each instruction does**
 
-- **JMP** `jmp[.at] [condition,] target`: jumps to an 8-bit address when the condition holds. A taken jump costs one extra cycle. `!txe` lets a transmitter go straight to the next frame without re-anchoring its schedule (see the UART example).
-- **WAIT** `wait[.to] polarity, source, index`: stalls until a signal equals the polarity (0 or 1). Source 0 is pin P*index* (0–15; the output-only P12–P15 read back what they drive). Source 1 is shared event *index* (0–3; 4–15 are reserved); a wait for 1 clears the event as it ends, so the next wait needs a new RAISE. Source 2 is the synchronised PPS input, with the index ignored, and source 3 is reserved. With `.to`, the wait also ends when the counter reaches D: TIMEOUT is set if it ended on D and cleared if it ended on the signal. D is not advanced either way.
+- **JMP** `jmp[.at] [condition,] target`: jumps to an 8-bit address when the condition holds. A taken jump costs one extra cycle. `!txe` lets a transmitter go straight to the next frame without re-anchoring its schedule (see the UART example). With autopull on, the word in OSR has already left the FIFO, so `!txe` sees only the words queued behind it.
+- **WAIT** `wait[.to] polarity, source, index`: stalls until a signal equals the polarity (0 or 1). Source 0 is pin P*index* (0–15; the output-only P12–P15 read back what they drive). Source 1 is shared event *index* (0–3; 4–15 are reserved); a wait for 1 clears the event as it ends, so the next wait needs a new RAISE. Source 2 is the synchronised PPS input, with the index ignored, and source 3 is reserved. With `.to`, the wait also ends when the counter reaches D: TIMEOUT is set if it ended on D and cleared if it ended on the signal (the signal wins if both fall on the same cycle). D is not advanced either way.
 - **IN** `in[.at] source, count`: shifts *count* bits (1–16) from the source into ISR, starting at the IN window's base pin for PINS. With autopush on, a full ISR then moves to the RX FIFO, stalling while the FIFO is full.
-- **OUT** `out[.at] destination, count`: shifts *count* bits out of OSR to the destination (table above). With autopull on, an empty OSR first refills from the TX FIFO, stalling while the FIFO is empty. `out null` discards bits, and `out dadd` is what lets replay run as an ordinary program (see Match-and-act and replay). It is the only DADD write that SCALE shifts.
+- **OUT** `out[.at] destination, count`: shifts *count* bits out of OSR to the destination (table above). With autopull on, OSR refills from the TX FIFO in the background, on any running cycle (stalled ones included) where OSR has reached the threshold and the FIFO has a word; an OUT that finds OSR still empty stalls until a word arrives. Bits shifted out past the end of OSR's 16 bits read as 0. `out null` discards bits, and `out dadd` is what lets replay run as an ordinary program (see Match-and-act and replay). It is the only DADD write that SCALE shifts.
 - **SET** `set[.at] destination, value`: writes an 8-bit immediate, zero-extended. PINS and PINDIRS reach up to 8 pins of the SET window. DADD adds the immediate (0–255) to D, unscaled. `set.at pins` is the usual way to make a clock edge or start bit on an exact cycle.
 - **MOV** `mov[.at] destination, [operation] source`: copies a 16-bit value, unchanged (0), inverted (1, written `~`) or bit-reversed (2, written `::`); operation 3 is reserved. Unlike OUT and IN it does not shift OSR or ISR. To DADD, it adds the 16-bit result to D, unscaled. `mov osr, x` reloads OSR without the TX FIFO, for example to send the same word again.
 - **PUSH / PULL** `push [iffull] [orskip]`, `pull [ifempty] [orskip]`: PUSH moves ISR into the RX FIFO and clears ISR; PULL loads OSR from the TX FIFO. By default they stall while the FIFO is full (PUSH) or empty (PULL); with `orskip` they act now or not at all, doing nothing in that case. This only skips the FIFO stall: with `.at` the instruction still waits for D, tries once on that cycle, and D still advances by P; a skipped transfer is not late. `iffull` / `ifempty` make them do nothing unless ISR has reached the autopush threshold, or OSR the autopull threshold.
 - **TIME** `time[.at] flags`: manages the deadline. Any mix of flags is allowed, applied in this order: STAMP logs the current time and X to the stream; SETP loads P from {Y\[7:0\], X}; NOW sets D to the current time; ADD adds P to D. The assembler also accepts `start` (NOW + ADD, so D ← now + P, which anchors a schedule), `adv` (ADD) and `waitd`, which is `time.at` with no flags: wait until D, then D += P.
-- **EVT** `evt[.at] raise|clear, mask [, irq]`: sets or clears any of the four shared event flags at once. Both engines see them, WAIT waits on them and the matcher can raise them. With IRQ it also raises the host IRQ (if enabled in IRQ\_EN); an empty mask with IRQ just interrupts the host.
+- **EVT** `evt[.at] raise|clear, mask [, irq]`: sets or clears any of the four shared event flags at once. Both engines see them, WAIT waits on them and the matcher can raise them. With IRQ it also raises the host IRQ (if enabled in IRQ\_EN); an empty mask with IRQ just interrupts the host. Event writes take effect at the end of the cycle: both engines read the events as they were at its start, so neither sees the other's writes until the next cycle, and two engines waiting for the same event both wake on it. If an event is raised and cleared on the same cycle (by EVT, by a WAIT ending on it, or by the matcher), the raise wins, so no event is lost.
 - **ADDI** `addi[.at] x|y, value`: adds a signed 8-bit immediate (−128 to 127) to X or Y, wrapping at 16 bits.
 - **CRC** `crc[.at] flags [, destination]`: controls the engine's LFSR, applying its flags in this order. READ copies 16 bits of the CRC (bits 15:0, or 31:16 with HIGH) to X, Y, OSR or ISR; without READ, bits 10:8 are ignored. RESET loads CRC\_INIT. A nonzero SRC chooses what feeds it from then on: 1 = bits shifted through OSR, 2 = through ISR, 3 = nothing (the value after reset). The assembler writes these as the flags `osr`, `isr` and `off`: `crc reset|osr` starts a frame fed from OSR. `crc read|reset, x` finishes one frame and starts the next in one instruction.
 
@@ -146,8 +146,8 @@ Every guarantee is stated in cycles of `clk`. Firmware and tests rely on these, 
 2. **Deadline actions:** a `.at` instruction stalls until the cycle where the counter reaches D and acts on that cycle; a pin change reaches the pad one cycle later (a fixed output latency of 1). If the instruction also has to wait for a FIFO, it acts on the first cycle at or after D when the FIFO allows.
 3. **Wrap-safe compare:** D counts as reached when (counter − D), read as signed 32-bit, is ≥ 0. Deadlines can sit up to 2^31 cycles (44.7 s) ahead.
 4. **Advance:** after each `.at` instruction, D ← D + P, applied after the instruction's own effect on D. With P = 0, D stays put.
-5. **Late:** if a `.at` instruction acts on a cycle after D (it issued after D, or a FIFO held it past D), LATE is set and a LATE marker goes into the stream. With the late policy set to halt, the engine stops before acting instead.
-6. **Timeout:** `WAIT.to` ends on its condition or on D, whichever comes first. Ending on D sets TIMEOUT and does not advance D.
+5. **Late:** if a `.at` instruction acts on a cycle after D (it issued after D, or a FIFO held it past D), LATE is set and a LATE marker goes into the stream. With the late policy set to halt, LATE is still set and logged, but the engine stops before acting. If the instruction also logs a STAMP, the LATE record comes first.
+6. **Timeout:** `WAIT.to` ends on its condition or on D, whichever comes first (the condition, if both fall on the same cycle). Ending on D sets TIMEOUT and does not advance D.
 7. **Inputs:** pin values seen by engines and capture are 2 cycles old (the synchroniser). The optional 3-sample glitch filter adds 1 more. Capture reports raw timestamps; the host subtracts the constant.
 8. **Cross-engine:** both engines read one counter, so `.at` actions with the same D land on the same cycle.
 9. **PPS:** a PPS rising edge latches the counter into PPS\_LAST, with the same 2-cycle input latency.
@@ -185,7 +185,7 @@ Match-and-act is one small shared block; replay needs no hardware of its own, be
 
 - Watches the RX path of one engine (host selects E0 or E1). The low 8 bits of every word pushed there shift into a 4-byte window.
 - The host sets PATTERN (32 bits), MASK (32 bits) and LEN (1–4 bytes). A match fires when the last LEN bytes equal PATTERN under MASK.
-- On a match it can do any mix of: pulse or toggle TRIG, set MATCH in both engines, raise a shared event (waking an engine blocked in WAIT, e.g. one about to replay), and log a MATCH record.
+- On a match it can do any mix of: pulse or toggle TRIG, set MATCH in both engines (a set wins over a `jmp match` clearing it on the same cycle), raise a shared event (waking an engine blocked in WAIT, e.g. one about to replay), and log a MATCH record.
 - One-shot or auto re-arm, set by the host.
 - TRIG changes exactly 2 cycles after the final matching byte arrives (timing contract, item 10).
 
@@ -218,17 +218,16 @@ The host (the demo board's RP2040) talks SPI mode 0, MSB first, at up to 6 MHz. 
 | `0x21` | POP\_RX | engine, then words out | Drains an engine's RX FIFO |
 | `0x30` | READ\_STREAM | stream bytes out until CS goes high | Drains the capture stream; `0x80` means empty |
 | `0x31` | LOAD\_BUFFER | address, then 16-bit words | Preloads the shared buffer for replay |
-| `0x40` | CONTROL | one byte | Run, halt or step each engine; start or stop capture |
 | `0x41` | READ\_TIME | 6 bytes out | The counter, latched as the command byte ends |
-| `0x42` | EXEC | engine, then one 16-bit instruction | Runs one instruction now (debugging) |
+| `0x42` | EXEC | engine, then one 16-bit instruction | Runs one instruction on a halted engine, completing like a STEP (setup and debugging) |
 
 **Register map** (8-bit addresses, 32-bit registers)
 
 | Address | Register | Contents |
 | --- | --- | --- |
 | `0x00` | ID | Chip ID and spec version (read-only) |
-| `0x01` | CTRL | Engine run bits, capture enable, matcher enable |
-| `0x02` | STATUS | Halted, LATE, TIMEOUT and ILLEGAL per engine, buffer level, overflow (read-only) |
+| `0x01` | CTRL | Per engine: RUN, and STEP (on a halted engine, runs until one instruction completes, including any stall, then self-clears; writing 0 abandons it). Capture enable, matcher enable |
+| `0x02` | STATUS | Halted, LATE, TIMEOUT and any-error (ERR ≠ 0) per engine, buffer level, overflow (read-only) |
 | `0x03`, `0x04` | IRQ\_EN, IRQ\_STATUS | Which events raise the IRQ pin; writing 1 to an IRQ\_STATUS bit clears it |
 | `0x05` | CAP\_CFG | Capture pin mask, glitch filter enable |
 | `0x06` | BUF\_CFG | Shared buffer used for capture or for replay |
@@ -236,9 +235,9 @@ The host (the demo board's RP2040) talks SPI mode 0, MSB first, at up to 6 MHz. 
 | `0x0A` | PPS\_COUNT | PPS edges seen |
 | `0x0B`, `0x0C` | PPS\_OUT\_AT | Counter value for the next PPS\_OUT pulse |
 | `0x10`–`0x12` | MATCH\_PATTERN, MATCH\_MASK, MATCH\_CFG | Pattern, mask, length, source engine, actions, re-arm, TRIG width |
-| `0x20`+ / `0x40`+ | E0 / E1 block | PINCFG, SHIFTCFG (directions, thresholds, late policy, SCALE for `out dadd`), OD\_MASK, P, D, CRC\_POLY, CRC\_INIT, PC, X, Y, FLAGS, FIFO levels |
+| `0x20`+ / `0x40`+ | E0 / E1 block | PINCFG, SHIFTCFG (directions, thresholds, late policy, SCALE for `out dadd`), OD\_MASK, P, D, CRC\_POLY, CRC\_INIT, PC, X, Y, FLAGS, FIFO levels, ERR |
 
-D and PC are writable only while that engine is halted; X, Y, FLAGS and FIFO levels are read-only debug views.
+D and PC are writable only while that engine is halted; X, Y, FLAGS and FIFO levels are read-only debug views. ERR holds sticky error bits, each cleared by writing 1 to it: [0] ILLEGAL (a reserved instruction; the engine halts), [1] TX\_OVERFLOW (PUSH\_TX to a full FIFO; the word is dropped), [2] RX\_UNDERFLOW (POP\_RX from an empty FIFO; it reads 0), [3] LOAD\_WHILE\_RUNNING (LOAD\_PROG while the engine runs; the write is ignored) and [4] BAD\_PINCFG (an OUT or SET window touches the input-only P8–P11, where writes do nothing). Any set bit raises the IRQ if enabled in IRQ\_EN. Direction writes to the output-only P12–P15 are ignored, since they are always outputs.
 
 ## Worked example: UART TX
 

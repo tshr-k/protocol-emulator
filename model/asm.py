@@ -37,6 +37,7 @@ from enum import IntEnum, IntFlag
 
 from . import isa
 from .consts import DATA_MASK, NUM_PINS, P_MASK, PROG_DEPTH, SCALE_MAX
+from .engine import EngineConfig
 
 # =========================================================================
 # Results
@@ -50,24 +51,6 @@ class AsmError(ValueError):
         super().__init__(f"line {line_no}: {msg}\n    {line.strip()}")
         self.msg = msg
         self.line_no = line_no
-
-
-@dataclass(frozen=True)
-class EngineConfig:
-    """Per-engine host config a program depends on, set by directives."""
-
-    period: int = 0
-    out_pins: tuple[int, int] | None = None  # (base, count); None = the program doesn't use it
-    set_pins: tuple[int, int] | None = None
-    in_pins: tuple[int, int] | None = None
-    jmp_pin: int | None = None
-    od_mask: int = 0
-    out_shift_right: bool = True  # LSB first
-    in_shift_right: bool = True
-    autopull: int | None = None  # threshold in bits; None = off
-    autopush: int | None = None
-    late_halt: bool = False
-    scale: int = 0
 
 
 @dataclass(frozen=True)

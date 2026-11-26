@@ -55,6 +55,8 @@ MATCH_TRIG_LATENCY = 2
 
 NUM_ENGINES = 2
 NUM_PINS = 16    # engine-visible pins P0-P15
+INPUT_ONLY_PINS = 0x0F00   # P8-P11 (ui_in[7:4])
+OUTPUT_ONLY_PINS = 0xF000  # P12-P15 (uo_out[7:4]); always outputs, so direction writes are ignored
 NUM_EVENTS = 4   # event flags shared by both engines
 
 PROG_DEPTH = 256  # program memory words per engine, addressed by an 8-bit PC
