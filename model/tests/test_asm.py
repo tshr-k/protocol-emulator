@@ -2,35 +2,8 @@ from pathlib import Path
 
 import pytest
 
+from model import isa
 from model.asm import AsmError, EngineConfig, assemble, disassemble, format_instr
-from model.isa import (
-    AddiInstr,
-    CrcFlag,
-    CrcInstr,
-    CrcSrc,
-    Dest,
-    EvtFlag,
-    EvtInstr,
-    EvtOp,
-    IllegalInstruction,
-    InInstr,
-    JmpCond,
-    JmpInstr,
-    MovInstr,
-    MovOp,
-    OutDest,
-    OutInstr,
-    PullInstr,
-    PushInstr,
-    SetInstr,
-    Src,
-    TimeFlag,
-    TimeInstr,
-    WaitInstr,
-    WaitSrc,
-    decode,
-    encode,
-)
 
 PROGRAMS = Path(__file__).parents[2] / "programs"
 
@@ -66,47 +39,50 @@ def test_reference_encodings(line, word):
 @pytest.mark.parametrize(
     ("line", "instr"),
     [
-        ("jmp 7", JmpInstr(JmpCond.ALWAYS, 7)),
-        ("jmp.at !x, 0x10", JmpInstr(JmpCond.NOT_X, 16, at=True)),
-        ("jmp y--, 0", JmpInstr(JmpCond.Y_DEC, 0)),
-        ("jmp pin, 1", JmpInstr(JmpCond.PIN, 1)),
-        ("jmp !txe, 2", JmpInstr(JmpCond.NOT_TXE, 2)),
-        ("jmp timeout, 3", JmpInstr(JmpCond.TIMEOUT, 3)),
-        ("jmp match, 4", JmpInstr(JmpCond.MATCH, 4)),
-        ("wait 1, pin, 12", WaitInstr(1, WaitSrc.PIN, 12)),
-        ("wait.to 0, event, 3", WaitInstr(0, WaitSrc.EVENT, 3, to=True)),
-        ("wait 1, pps", WaitInstr(1, WaitSrc.PPS, 0)),
-        ("in pins, 16", InInstr(Src.PINS, 16)),
-        ("in.at flags, 4", InInstr(Src.FLAGS, 4, at=True)),
-        ("out null, 3", OutInstr(OutDest.NULL, 3)),
-        ("out dadd, 8", OutInstr(OutDest.DADD, 8)),
-        ("set pindirs, 0b11", SetInstr(Dest.PINDIRS, 3)),
-        ("set.at dadd, 255", SetInstr(Dest.DADD, 255, at=True)),
-        ("mov osr, x", MovInstr(Dest.OSR, Src.X)),
-        ("mov x, ~osr", MovInstr(Dest.X, Src.OSR, MovOp.INVERT)),
-        ("mov isr, :: y", MovInstr(Dest.ISR, Src.Y, MovOp.REVERSE)),
-        ("mov.at pc, isr", MovInstr(Dest.PC, Src.ISR, at=True)),
-        ("push", PushInstr()),
-        ("push iffull orskip", PushInstr(skip=True, iffull=True)),
-        ("pull orskip", PullInstr(skip=True)),
-        ("pull.at ifempty", PullInstr(ifempty=True, at=True)),
-        ("time", TimeInstr()),
-        ("time.at", TimeInstr(at=True)),
-        ("waitd", TimeInstr(at=True)),
-        ("time adv", TimeInstr(TimeFlag.ADD)),
-        ("time.at stamp", TimeInstr(TimeFlag.STAMP, at=True)),
-        ("time setp|start", TimeInstr(TimeFlag.SETP | TimeFlag.NOW | TimeFlag.ADD)),
-        ("evt raise, 0b0101", EvtInstr(EvtOp.RAISE, EvtFlag.EVENT0 | EvtFlag.EVENT2)),
-        ("evt.at clear, 0, irq", EvtInstr(EvtOp.CLEAR, EvtFlag.IRQ, at=True)),
-        ("addi x, -128", AddiInstr(Dest.X, -128)),
-        ("addi y, 127", AddiInstr(Dest.Y, 127)),
-        ("crc", CrcInstr()),
-        ("crc reset|osr", CrcInstr(CrcFlag.RESET, CrcSrc.OSR)),
-        ("crc off", CrcInstr(src=CrcSrc.OFF)),
-        ("crc read|reset, x", CrcInstr(CrcFlag.READ | CrcFlag.RESET, dest=Dest.X)),
-        ("crc.at read|high|isr, isr", CrcInstr(CrcFlag.READ | CrcFlag.HIGH, CrcSrc.ISR, Dest.ISR, at=True)),
-        ("SET  X ,  5", SetInstr(Dest.X, 5)),  # case and spacing don't matter
-        ("\tout\tpins, 1", OutInstr(OutDest.PINS, 1)),
+        ("jmp 7", isa.JmpInstr(isa.JmpCond.ALWAYS, 7)),
+        ("jmp.at !x, 0x10", isa.JmpInstr(isa.JmpCond.NOT_X, 16, at=True)),
+        ("jmp y--, 0", isa.JmpInstr(isa.JmpCond.Y_DEC, 0)),
+        ("jmp pin, 1", isa.JmpInstr(isa.JmpCond.PIN, 1)),
+        ("jmp !txe, 2", isa.JmpInstr(isa.JmpCond.NOT_TXE, 2)),
+        ("jmp timeout, 3", isa.JmpInstr(isa.JmpCond.TIMEOUT, 3)),
+        ("jmp match, 4", isa.JmpInstr(isa.JmpCond.MATCH, 4)),
+        ("wait 1, pin, 12", isa.WaitInstr(1, isa.WaitSrc.PIN, 12)),
+        ("wait.to 0, event, 3", isa.WaitInstr(0, isa.WaitSrc.EVENT, 3, to=True)),
+        ("wait 1, pps", isa.WaitInstr(1, isa.WaitSrc.PPS, 0)),
+        ("in pins, 16", isa.InInstr(isa.Src.PINS, 16)),
+        ("in.at flags, 4", isa.InInstr(isa.Src.FLAGS, 4, at=True)),
+        ("out null, 3", isa.OutInstr(isa.OutDest.NULL, 3)),
+        ("out dadd, 8", isa.OutInstr(isa.OutDest.DADD, 8)),
+        ("set pindirs, 0b11", isa.SetInstr(isa.Dest.PINDIRS, 3)),
+        ("set.at dadd, 255", isa.SetInstr(isa.Dest.DADD, 255, at=True)),
+        ("mov osr, x", isa.MovInstr(isa.Dest.OSR, isa.Src.X)),
+        ("mov x, ~osr", isa.MovInstr(isa.Dest.X, isa.Src.OSR, isa.MovOp.INVERT)),
+        ("mov isr, :: y", isa.MovInstr(isa.Dest.ISR, isa.Src.Y, isa.MovOp.REVERSE)),
+        ("mov.at pc, isr", isa.MovInstr(isa.Dest.PC, isa.Src.ISR, at=True)),
+        ("push", isa.PushInstr()),
+        ("push iffull orskip", isa.PushInstr(skip=True, iffull=True)),
+        ("pull orskip", isa.PullInstr(skip=True)),
+        ("pull.at ifempty", isa.PullInstr(ifempty=True, at=True)),
+        ("time", isa.TimeInstr()),
+        ("time.at", isa.TimeInstr(at=True)),
+        ("waitd", isa.TimeInstr(at=True)),
+        ("time adv", isa.TimeInstr(isa.TimeFlag.ADD)),
+        ("time.at stamp", isa.TimeInstr(isa.TimeFlag.STAMP, at=True)),
+        ("time setp|start", isa.TimeInstr(isa.TimeFlag.SETP | isa.TimeFlag.NOW | isa.TimeFlag.ADD)),
+        ("evt raise, 0b0101", isa.EvtInstr(isa.EvtOp.RAISE, isa.EvtFlag.EVENT0 | isa.EvtFlag.EVENT2)),
+        ("evt.at clear, 0, irq", isa.EvtInstr(isa.EvtOp.CLEAR, isa.EvtFlag.IRQ, at=True)),
+        ("addi x, -128", isa.AddiInstr(isa.Dest.X, -128)),
+        ("addi y, 127", isa.AddiInstr(isa.Dest.Y, 127)),
+        ("crc", isa.CrcInstr()),
+        ("crc reset|osr", isa.CrcInstr(isa.CrcFlag.RESET, isa.CrcSrc.OSR)),
+        ("crc off", isa.CrcInstr(src=isa.CrcSrc.OFF)),
+        ("crc read|reset, x", isa.CrcInstr(isa.CrcFlag.READ | isa.CrcFlag.RESET, dest=isa.Dest.X)),
+        (
+            "crc.at read|high|isr, isr",
+            isa.CrcInstr(isa.CrcFlag.READ | isa.CrcFlag.HIGH, isa.CrcSrc.ISR, isa.Dest.ISR, at=True),
+        ),
+        ("SET  X ,  5", isa.SetInstr(isa.Dest.X, 5)),  # case and spacing don't matter
+        ("\tout\tpins, 1", isa.OutInstr(isa.OutDest.PINS, 1)),
     ],
 )
 def test_instructions(line, instr):
@@ -129,7 +105,11 @@ def test_labels_and_forward_references():
         """
     )
     assert prog.labels == {"start": 0, "loop": 1, "end": 2}
-    assert prog.instrs == (JmpInstr(JmpCond.ALWAYS, 2), SetInstr(Dest.PC, 1), JmpInstr(JmpCond.ALWAYS, 0))
+    assert prog.instrs == (
+        isa.JmpInstr(isa.JmpCond.ALWAYS, 2),
+        isa.SetInstr(isa.Dest.PC, 1),
+        isa.JmpInstr(isa.JmpCond.ALWAYS, 0),
+    )
     assert prog.source_lines == (3, 5, 6)
 
 
@@ -141,7 +121,7 @@ def test_define():
         set x, LAST
         """
     )
-    assert prog.instrs == (SetInstr(Dest.X, 8),)
+    assert prog.instrs == (isa.SetInstr(isa.Dest.X, 8),)
 
 
 # =========================================================================
@@ -259,7 +239,7 @@ def test_uart_tx():
     prog = assemble((PROGRAMS / "uart_tx.asm").read_text())
     assert len(prog.words) == 13
     assert prog.config.period == 417
-    assert prog.instrs[prog.labels["bit"]] == OutInstr(OutDest.PINS, 1, at=True)
+    assert prog.instrs[prog.labels["bit"]] == isa.OutInstr(isa.OutDest.PINS, 1, at=True)
 
 
 def test_disassemble_labels():
@@ -273,7 +253,7 @@ def test_disassemble_labels():
 
 
 def test_disassemble_illegal_word():
-    with pytest.raises(IllegalInstruction):
+    with pytest.raises(isa.IllegalInstruction):
         disassemble([0xB000])
 
 
@@ -281,10 +261,10 @@ def test_every_legal_word_round_trips():
     lines, expected = [], []
     for word in range(1 << 16):
         try:
-            instr = decode(word)
-        except IllegalInstruction:
+            instr = isa.decode(word)
+        except isa.IllegalInstruction:
             continue
         lines.append(format_instr(instr))
-        expected.append(encode(instr))
+        expected.append(isa.encode(instr))
     for i in range(0, len(lines), 256):
         assert assemble(ALL_PINS + "\n".join(lines[i:i + 256])).words == tuple(expected[i:i + 256])

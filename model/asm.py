@@ -35,37 +35,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 
+from . import isa
 from .consts import DATA_MASK, NUM_PINS, P_MASK, PROG_DEPTH, SCALE_MAX
-from .isa import (
-    TIME_ADV,
-    TIME_START,
-    AddiInstr,
-    CrcFlag,
-    CrcInstr,
-    CrcSrc,
-    Dest,
-    EvtFlag,
-    EvtInstr,
-    EvtOp,
-    InInstr,
-    Instr,
-    JmpCond,
-    JmpInstr,
-    MovInstr,
-    MovOp,
-    OutDest,
-    OutInstr,
-    PullInstr,
-    PushInstr,
-    SetInstr,
-    Src,
-    TimeFlag,
-    TimeInstr,
-    WaitInstr,
-    WaitSrc,
-    decode,
-    encode,
-)
 
 # =========================================================================
 # Results
@@ -101,7 +72,7 @@ class EngineConfig:
 
 @dataclass(frozen=True)
 class Program:
-    instrs: tuple[Instr, ...]
+    instrs: tuple[isa.Instr, ...]
     words: tuple[int, ...]
     labels: dict[str, int]
     config: EngineConfig
@@ -118,20 +89,22 @@ def _names[E: IntEnum](enum: type[E]) -> dict[str, E]:
 
 
 _JMP_CONDS = {
-    "!x": JmpCond.NOT_X, "x--": JmpCond.X_DEC, "y--": JmpCond.Y_DEC, "pin": JmpCond.PIN,
-    "!txe": JmpCond.NOT_TXE, "timeout": JmpCond.TIMEOUT, "match": JmpCond.MATCH,
+    "!x": isa.JmpCond.NOT_X, "x--": isa.JmpCond.X_DEC, "y--": isa.JmpCond.Y_DEC, "pin": isa.JmpCond.PIN,
+    "!txe": isa.JmpCond.NOT_TXE, "timeout": isa.JmpCond.TIMEOUT, "match": isa.JmpCond.MATCH,
 }
 _JMP_COND_NAMES = {cond: name for name, cond in _JMP_CONDS.items()}
-_WAIT_SRCS = _names(WaitSrc)
-_SRCS = _names(Src)
-_DESTS = _names(Dest)
-_OUT_DESTS = _names(OutDest)
-_EVT_OPS = _names(EvtOp)
-_TIME_BASE_FLAGS = {"stamp": TimeFlag.STAMP, "setp": TimeFlag.SETP, "now": TimeFlag.NOW, "add": TimeFlag.ADD}
-_TIME_FLAGS = _TIME_BASE_FLAGS | {"start": TIME_START, "adv": TIME_ADV}
-_CRC_FLAGS = {"read": CrcFlag.READ, "reset": CrcFlag.RESET, "high": CrcFlag.HIGH}
-_CRC_SRCS = {"osr": CrcSrc.OSR, "isr": CrcSrc.ISR, "off": CrcSrc.OFF}
-_MOV_OPS = (("::", MovOp.REVERSE), ("~", MovOp.INVERT))
+_WAIT_SRCS = _names(isa.WaitSrc)
+_SRCS = _names(isa.Src)
+_DESTS = _names(isa.Dest)
+_OUT_DESTS = _names(isa.OutDest)
+_EVT_OPS = _names(isa.EvtOp)
+_TIME_BASE_FLAGS = {
+    "stamp": isa.TimeFlag.STAMP, "setp": isa.TimeFlag.SETP, "now": isa.TimeFlag.NOW, "add": isa.TimeFlag.ADD,
+}
+_TIME_FLAGS = _TIME_BASE_FLAGS | {"start": isa.TIME_START, "adv": isa.TIME_ADV}
+_CRC_FLAGS = {"read": isa.CrcFlag.READ, "reset": isa.CrcFlag.RESET, "high": isa.CrcFlag.HIGH}
+_CRC_SRCS = {"osr": isa.CrcSrc.OSR, "isr": isa.CrcSrc.ISR, "off": isa.CrcSrc.OFF}
+_MOV_OPS = (("::", isa.MovOp.REVERSE), ("~", isa.MovOp.INVERT))
 
 _LABEL_RE = re.compile(r"\s*([A-Za-z_]\w*)\s*:(.*)")
 _SYMBOL_RE = re.compile(r"[A-Za-z_]\w*")
@@ -228,7 +201,7 @@ class _Assembler:
 
     def emit(self, stmts: list[_Stmt]) -> Program:
         """Pass 2: build instructions and engine config, with every symbol now known."""
-        instrs: list[Instr] = []
+        instrs: list[isa.Instr] = []
         instr_stmts: list[_Stmt] = []
         for stmt in stmts:
             try:
@@ -245,7 +218,7 @@ class _Assembler:
                     raise AsmError(f"this needs .{key}, which the program doesn't give", stmt.line_no, stmt.line)
         return Program(
             instrs=tuple(instrs),
-            words=tuple(encode(i) for i in instrs),
+            words=tuple(isa.encode(i) for i in instrs),
             labels=dict(self.labels),
             config=EngineConfig(**self.config),  # type: ignore[arg-type]
             source_lines=tuple(s.line_no for s in instr_stmts),
@@ -266,7 +239,7 @@ class _Assembler:
             return self.defines[token]
         raise ValueError(f"unknown symbol '{token}'" if _SYMBOL_RE.fullmatch(token) else f"bad number '{token}'")
 
-    def _instr(self, stmt: _Stmt) -> Instr:
+    def _instr(self, stmt: _Stmt) -> isa.Instr:
         try:
             parse, suffix = _MNEMONICS[stmt.keyword]
         except KeyError:
@@ -278,47 +251,47 @@ class _Assembler:
 
     # Instructions ------------------------------------------------------
 
-    def _jmp(self, rest: str, at: bool) -> Instr:
+    def _jmp(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 1, 2)
-        cond = _lookup(_JMP_CONDS, ops[0], "jmp condition") if len(ops) == 2 else JmpCond.ALWAYS
-        return JmpInstr(cond, self._value(ops[-1]), at=at)
+        cond = _lookup(_JMP_CONDS, ops[0], "jmp condition") if len(ops) == 2 else isa.JmpCond.ALWAYS
+        return isa.JmpInstr(cond, self._value(ops[-1]), at=at)
 
-    def _wait(self, rest: str, to: bool) -> Instr:
+    def _wait(self, rest: str, to: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 2, 3)
         src = _lookup(_WAIT_SRCS, ops[1], "wait source")
-        if src is WaitSrc.PPS and len(ops) == 2:
+        if src is isa.WaitSrc.PPS and len(ops) == 2:
             index = 0
         else:
             _expect(ops, 3)
             index = self._value(ops[2])
-        return WaitInstr(self._value(ops[0]), src, index, to=to)
+        return isa.WaitInstr(self._value(ops[0]), src, index, to=to)
 
-    def _in(self, rest: str, at: bool) -> Instr:
+    def _in(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 2)
-        return InInstr(_lookup(_SRCS, ops[0], "source"), self._value(ops[1]), at=at)
+        return isa.InInstr(_lookup(_SRCS, ops[0], "source"), self._value(ops[1]), at=at)
 
-    def _out(self, rest: str, at: bool) -> Instr:
+    def _out(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 2)
-        return OutInstr(_lookup(_OUT_DESTS, ops[0], "out destination"), self._value(ops[1]), at=at)
+        return isa.OutInstr(_lookup(_OUT_DESTS, ops[0], "out destination"), self._value(ops[1]), at=at)
 
-    def _set(self, rest: str, at: bool) -> Instr:
+    def _set(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 2)
-        return SetInstr(_lookup(_DESTS, ops[0], "destination"), self._value(ops[1]), at=at)
+        return isa.SetInstr(_lookup(_DESTS, ops[0], "destination"), self._value(ops[1]), at=at)
 
-    def _mov(self, rest: str, at: bool) -> Instr:
+    def _mov(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 2)
-        src, op = ops[1], MovOp.NONE
+        src, op = ops[1], isa.MovOp.NONE
         for prefix, mov_op in _MOV_OPS:
             if src.startswith(prefix):
                 src, op = src[len(prefix):].strip(), mov_op
                 break
-        return MovInstr(_lookup(_DESTS, ops[0], "destination"), _lookup(_SRCS, src, "source"), op, at=at)
+        return isa.MovInstr(_lookup(_DESTS, ops[0], "destination"), _lookup(_SRCS, src, "source"), op, at=at)
 
     @staticmethod
     def _fifo_options(rest: str, cond_word: str) -> tuple[bool, bool]:
@@ -331,13 +304,13 @@ class _Assembler:
             raise ValueError("option given twice")
         return "orskip" in words, cond_word in words
 
-    def _push(self, rest: str, at: bool) -> Instr:
+    def _push(self, rest: str, at: bool) -> isa.Instr:
         skip, iffull = self._fifo_options(rest, "iffull")
-        return PushInstr(skip, iffull, at=at)
+        return isa.PushInstr(skip, iffull, at=at)
 
-    def _pull(self, rest: str, at: bool) -> Instr:
+    def _pull(self, rest: str, at: bool) -> isa.Instr:
         skip, ifempty = self._fifo_options(rest, "ifempty")
-        return PullInstr(skip, ifempty, at=at)
+        return isa.PullInstr(skip, ifempty, at=at)
 
     @staticmethod
     def _flag_words(token: str) -> list[str]:
@@ -346,46 +319,46 @@ class _Assembler:
             raise ValueError(f"empty flag in '{token}'")
         return words
 
-    def _time(self, rest: str, at: bool) -> Instr:
+    def _time(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 0, 1)
-        flags = TimeFlag(0)
+        flags = isa.TimeFlag(0)
         for word in self._flag_words(ops[0]) if ops else []:
             flags |= _lookup(_TIME_FLAGS, word, "time flag")
-        return TimeInstr(flags, at=at)
+        return isa.TimeInstr(flags, at=at)
 
-    def _waitd(self, rest: str, at: bool) -> Instr:
+    def _waitd(self, rest: str, at: bool) -> isa.Instr:
         _expect(self._split(rest), 0)
-        return TimeInstr(at=True)
+        return isa.TimeInstr(at=True)
 
-    def _evt(self, rest: str, at: bool) -> Instr:
+    def _evt(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 2, 3)
-        flags = EvtFlag(_check_range("event mask", self._value(ops[1]), 0, 0xF))
+        flags = isa.EvtFlag(_check_range("event mask", self._value(ops[1]), 0, 0xF))
         if len(ops) == 3:
             if ops[2].lower() != "irq":
                 raise ValueError(f"expected irq, got '{ops[2]}'")
-            flags |= EvtFlag.IRQ
-        return EvtInstr(_lookup(_EVT_OPS, ops[0], "evt operation"), flags, at=at)
+            flags |= isa.EvtFlag.IRQ
+        return isa.EvtInstr(_lookup(_EVT_OPS, ops[0], "evt operation"), flags, at=at)
 
-    def _addi(self, rest: str, at: bool) -> Instr:
+    def _addi(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 2)
-        return AddiInstr(_lookup(_DESTS, ops[0], "destination"), self._value(ops[1]), at=at)
+        return isa.AddiInstr(_lookup(_DESTS, ops[0], "destination"), self._value(ops[1]), at=at)
 
-    def _crc(self, rest: str, at: bool) -> Instr:
+    def _crc(self, rest: str, at: bool) -> isa.Instr:
         ops = self._split(rest)
         _expect(ops, 0, 2)
-        flags, src = CrcFlag(0), CrcSrc.KEEP
+        flags, src = isa.CrcFlag(0), isa.CrcSrc.KEEP
         for word in self._flag_words(ops[0]) if ops else []:
             if word in _CRC_SRCS:
-                if src is not CrcSrc.KEEP:
+                if src is not isa.CrcSrc.KEEP:
                     raise ValueError("only one CRC source (osr, isr or off) per instruction")
                 src = _CRC_SRCS[word]
             else:
                 flags |= _lookup(_CRC_FLAGS, word, "crc flag")
         dest = _lookup(_DESTS, ops[1], "destination") if len(ops) == 2 else None
-        return CrcInstr(flags, src, dest, at=at)
+        return isa.CrcInstr(flags, src, dest, at=at)
 
     # Directives --------------------------------------------------------
 
@@ -420,26 +393,27 @@ class _Assembler:
         return word == second
 
 
-_PIN_DESTS = (Dest.PINS, Dest.PINDIRS)
+_PIN_DESTS = (isa.Dest.PINS, isa.Dest.PINDIRS)
 
 
-def _config_needed(instr: Instr) -> list[str]:
+def _config_needed(instr: isa.Instr) -> list[str]:
     """The config keys (named as their directives) an instruction depends on."""
     match instr:
-        case OutInstr() if instr.dest in (OutDest.PINS, OutDest.PINDIRS):
+        case isa.OutInstr() if instr.dest in (isa.OutDest.PINS, isa.OutDest.PINDIRS):
             return ["out_pins"]
-        case SetInstr() if instr.dest in _PIN_DESTS:
+        case isa.SetInstr() if instr.dest in _PIN_DESTS:
             return ["set_pins"]
-        case InInstr() if instr.src is Src.PINS:
+        case isa.InInstr() if instr.src is isa.Src.PINS:
             return ["in_pins"]
-        case MovInstr():
-            return (["out_pins"] if instr.dest in _PIN_DESTS else []) + (["in_pins"] if instr.src is Src.PINS else [])
-        case JmpInstr() if instr.cond is JmpCond.PIN:
+        case isa.MovInstr():
+            pins_out = ["out_pins"] if instr.dest in _PIN_DESTS else []
+            return pins_out + (["in_pins"] if instr.src is isa.Src.PINS else [])
+        case isa.JmpInstr() if instr.cond is isa.JmpCond.PIN:
             return ["jmp_pin"]
     return []
 
 
-_Parser = Callable[[_Assembler, str, bool], Instr]
+_Parser = Callable[[_Assembler, str, bool], isa.Instr]
 
 # mnemonic -> (parser, allowed suffix)
 _MNEMONICS: dict[str, tuple[_Parser, str]] = {
@@ -489,46 +463,46 @@ def _flag_names(flags: int, table: Mapping[str, int]) -> list[str]:
     return [name for name, bit in table.items() if flags & bit]
 
 
-def format_instr(instr: Instr, labels: Mapping[int, str] | None = None) -> str:
+def format_instr(instr: isa.Instr, labels: Mapping[int, str] | None = None) -> str:
     """One instruction in assembler syntax. Jump targets in `labels` are written by name."""
     suffix = ".at" if getattr(instr, "at", False) else ""
     match instr:
-        case JmpInstr():
+        case isa.JmpInstr():
             target = (labels or {}).get(instr.addr, str(instr.addr))
             cond = _JMP_COND_NAMES.get(instr.cond)
             mnemonic, ops = "jmp", f"{cond}, {target}" if cond else target
-        case WaitInstr():
+        case isa.WaitInstr():
             suffix = ".to" if instr.to else ""
-            index = "" if instr.src is WaitSrc.PPS else f", {instr.index}"
+            index = "" if instr.src is isa.WaitSrc.PPS else f", {instr.index}"
             mnemonic, ops = "wait", f"{instr.polarity}, {instr.src.name.lower()}{index}"
-        case InInstr():
+        case isa.InInstr():
             mnemonic, ops = "in", f"{instr.src.name.lower()}, {instr.count}"
-        case OutInstr():
+        case isa.OutInstr():
             mnemonic, ops = "out", f"{instr.dest.name.lower()}, {instr.count}"
-        case SetInstr():
+        case isa.SetInstr():
             mnemonic, ops = "set", f"{instr.dest.name.lower()}, {instr.value}"
-        case MovInstr():
-            prefix = {MovOp.NONE: "", MovOp.INVERT: "~", MovOp.REVERSE: "::"}[instr.op]
+        case isa.MovInstr():
+            prefix = {isa.MovOp.NONE: "", isa.MovOp.INVERT: "~", isa.MovOp.REVERSE: "::"}[instr.op]
             mnemonic, ops = "mov", f"{instr.dest.name.lower()}, {prefix}{instr.src.name.lower()}"
-        case PushInstr():
+        case isa.PushInstr():
             mnemonic = "push"
             ops = " ".join(w for w, on in (("iffull", instr.iffull), ("orskip", instr.skip)) if on)
-        case PullInstr():
+        case isa.PullInstr():
             mnemonic = "pull"
             ops = " ".join(w for w, on in (("ifempty", instr.ifempty), ("orskip", instr.skip)) if on)
-        case TimeInstr():
+        case isa.TimeInstr():
             if instr.at and not instr.flags:
                 return "waitd"
-            names = {TIME_START: ["start"], TIME_ADV: ["adv"]}.get(instr.flags)
+            names = {isa.TIME_START: ["start"], isa.TIME_ADV: ["adv"]}.get(instr.flags)
             mnemonic, ops = "time", "|".join(names or _flag_names(instr.flags, _TIME_BASE_FLAGS))
-        case EvtInstr():
-            irq = ", irq" if EvtFlag.IRQ in instr.flags else ""
+        case isa.EvtInstr():
+            irq = ", irq" if isa.EvtFlag.IRQ in instr.flags else ""
             mnemonic, ops = "evt", f"{instr.op.name.lower()}, {instr.flags & 0xF:#x}{irq}"
-        case AddiInstr():
+        case isa.AddiInstr():
             mnemonic, ops = "addi", f"{instr.dest.name.lower()}, {instr.value}"
-        case CrcInstr():
+        case isa.CrcInstr():
             words = _flag_names(instr.flags, _CRC_FLAGS)
-            if instr.src is not CrcSrc.KEEP:
+            if instr.src is not isa.CrcSrc.KEEP:
                 words.append(instr.src.name.lower())
             dest = f", {instr.dest.name.lower()}" if instr.dest is not None else ""
             mnemonic, ops = "crc", "|".join(words) + dest
@@ -541,9 +515,9 @@ def disassemble(words: Sequence[int], labels: Mapping[str, int] | None = None) -
     Without `labels`, every in-program jump target gets a label `L<addr>`. The output assembles
     back to the same words (bits the hardware ignores come back as 0).
     """
-    instrs = [decode(w) for w in words]
+    instrs = [isa.decode(w) for w in words]
     if labels is None:
-        targets = {i.addr for i in instrs if isinstance(i, JmpInstr) and i.addr < len(instrs)}
+        targets = {i.addr for i in instrs if isinstance(i, isa.JmpInstr) and i.addr < len(instrs)}
         by_addr = {addr: f"L{addr}" for addr in sorted(targets)}
     else:
         by_addr = {addr: name for name, addr in labels.items() if addr < len(instrs)}
