@@ -44,7 +44,7 @@ LEGAL_WORDS = [w for w in ALL_WORDS if _decodes(w)]
         (SetInstr(Dest.PINS, 1), 0x4001),
         (OutInstr(OutDest.PINS, 1, at=True), 0x3801),
         (JmpInstr(JmpCond.X_DEC, 5), 0x0205),
-        (PullInstr(), 0x6101),
+        (PullInstr(), 0x6100),
         (TimeInstr(TimeFlag.NOW | TimeFlag.ADD), 0x700C),
         # Field edges
         (InInstr(Src.X, 16), 0x2200),  # count 16 encodes as 0

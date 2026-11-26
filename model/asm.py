@@ -322,22 +322,22 @@ class _Assembler:
 
     @staticmethod
     def _fifo_options(rest: str, cond_word: str) -> tuple[bool, bool]:
-        """(block, conditional) from the option words."""
+        """(skip, conditional) from the option words."""
         words = rest.replace(",", " ").lower().split()
         for word in words:
-            if word not in (cond_word, "nowait"):
-                raise ValueError(f"unknown option '{word}' (expected {cond_word} or nowait)")
+            if word not in (cond_word, "orskip"):
+                raise ValueError(f"unknown option '{word}' (expected {cond_word} or orskip)")
         if len(set(words)) != len(words):
             raise ValueError("option given twice")
-        return "nowait" not in words, cond_word in words
+        return "orskip" in words, cond_word in words
 
     def _push(self, rest: str, at: bool) -> Instr:
-        block, iffull = self._fifo_options(rest, "iffull")
-        return PushInstr(block, iffull, at=at)
+        skip, iffull = self._fifo_options(rest, "iffull")
+        return PushInstr(skip, iffull, at=at)
 
     def _pull(self, rest: str, at: bool) -> Instr:
-        block, ifempty = self._fifo_options(rest, "ifempty")
-        return PullInstr(block, ifempty, at=at)
+        skip, ifempty = self._fifo_options(rest, "ifempty")
+        return PullInstr(skip, ifempty, at=at)
 
     @staticmethod
     def _flag_words(token: str) -> list[str]:
@@ -512,10 +512,10 @@ def format_instr(instr: Instr, labels: Mapping[int, str] | None = None) -> str:
             mnemonic, ops = "mov", f"{instr.dest.name.lower()}, {prefix}{instr.src.name.lower()}"
         case PushInstr():
             mnemonic = "push"
-            ops = " ".join(w for w, on in (("iffull", instr.iffull), ("nowait", not instr.block)) if on)
+            ops = " ".join(w for w, on in (("iffull", instr.iffull), ("orskip", instr.skip)) if on)
         case PullInstr():
             mnemonic = "pull"
-            ops = " ".join(w for w, on in (("ifempty", instr.ifempty), ("nowait", not instr.block)) if on)
+            ops = " ".join(w for w, on in (("ifempty", instr.ifempty), ("orskip", instr.skip)) if on)
         case TimeInstr():
             if instr.at and not instr.flags:
                 return "waitd"

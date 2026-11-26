@@ -122,7 +122,7 @@ class PushPullOp(IntEnum):
 class PushPullFlag(IntFlag):
     """PUSH / PULL flags, bits 7:0."""
 
-    BLOCK = 1 << 0  # stall while the FIFO is full (PUSH) / empty (PULL); else do nothing
+    SKIP = 1 << 0   # `orskip`: do nothing if the FIFO is full (PUSH) / empty (PULL), instead of stalling
     IF = 1 << 1     # `iffull` / `ifempty`: act only once ISR / OSR reaches its threshold
 
 
@@ -270,7 +270,7 @@ class MovInstr:
 class PushInstr:
     OPCODE: ClassVar[Opcode] = Opcode.PUSH_PULL
 
-    block: bool = True
+    skip: bool = False  # do nothing rather than stall on a full RX FIFO
     iffull: bool = False  # push only once ISR reaches the autopush threshold
     at: bool = False
 
@@ -279,7 +279,7 @@ class PushInstr:
 class PullInstr:
     OPCODE: ClassVar[Opcode] = Opcode.PUSH_PULL
 
-    block: bool = True
+    skip: bool = False  # do nothing rather than stall on an empty TX FIFO
     ifempty: bool = False  # pull only once OSR reaches the autopull threshold
     at: bool = False
 
@@ -377,10 +377,10 @@ def encode(instr: Instr) -> int:
         case MovInstr():
             a, b = instr.dest, (instr.op << 3) | instr.src
         case PushInstr():
-            flags = (PushPullFlag.BLOCK if instr.block else 0) | (PushPullFlag.IF if instr.iffull else 0)
+            flags = (PushPullFlag.SKIP if instr.skip else 0) | (PushPullFlag.IF if instr.iffull else 0)
             a, b = PushPullOp.PUSH, flags
         case PullInstr():
-            flags = (PushPullFlag.BLOCK if instr.block else 0) | (PushPullFlag.IF if instr.ifempty else 0)
+            flags = (PushPullFlag.SKIP if instr.skip else 0) | (PushPullFlag.IF if instr.ifempty else 0)
             a, b = PushPullOp.PULL, flags
         case TimeInstr():
             a, b = 0, instr.flags
@@ -427,11 +427,11 @@ def decode(word: int) -> Instr:
                 return MovInstr(Dest(a), Src(b & 0b111), MovOp((b >> 3) & 0b11), at=bit11)
             case Opcode.PUSH_PULL:
                 flags = PushPullFlag(b & 0b11)
-                block = PushPullFlag.BLOCK in flags
+                skip = PushPullFlag.SKIP in flags
                 cond = PushPullFlag.IF in flags
                 if PushPullOp(a) is PushPullOp.PUSH:
-                    return PushInstr(block, iffull=cond, at=bit11)
-                return PullInstr(block, ifempty=cond, at=bit11)
+                    return PushInstr(skip, iffull=cond, at=bit11)
+                return PullInstr(skip, ifempty=cond, at=bit11)
             case Opcode.TIME:
                 return TimeInstr(TimeFlag(b & 0xF), at=bit11)
             case Opcode.EVT:
