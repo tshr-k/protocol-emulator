@@ -95,7 +95,7 @@ def test_one_cycle_per_instruction():
     assert (b.e.pc, b.e.x) == (2, 2)
 
 
-def test_taken_jump_costs_an_extra_cycle():
+def test_taken_jump_costs_extra_cycle():
     b = EngineBench("jmp skip\nset x, 1\nskip: set x, 2")
     b.tick(PC_CHANGE_CYCLES)
     assert (b.e.pc, b.e.x) == (2, 0)  # the second cycle is the bubble
@@ -109,7 +109,7 @@ def test_untaken_jump_costs_one_cycle():
     assert b.e.y == 5
 
 
-def test_pc_write_costs_an_extra_cycle():
+def test_pc_write_costs_extra_cycle():
     b = EngineBench("set pc, 2\nset x, 1\nset x, 2")
     b.tick(2)
     assert b.e.x == 0
@@ -122,14 +122,14 @@ def test_pc_write_costs_an_extra_cycle():
 # =========================================================================
 
 
-def test_at_acts_on_the_deadline_cycle():
+def test_at_acts_on_deadline_cycle():
     b = EngineBench(".period 10\n.set_pins 0, 1\ntime start\nset.at pins, 1\nset.at pins, 0").finish()
     assert b.edges == [(10, 1), (20, 0)]  # the pad follows OUTPUT_LATENCY later; the chip's job
     assert not b.e.late
     assert OUTPUT_LATENCY == 1
 
 
-def test_advance_comes_after_the_instructions_own_effect():
+def test_advance_comes_after_instructions_own_effect():
     e = run(".period 5\ntime start\nset.at dadd, 30")
     assert e.d == 5 + 30 + 5
 
@@ -142,7 +142,7 @@ def test_deadline_compare_is_wrap_safe():
     assert not b.e.late
 
 
-def test_deadline_in_the_past_acts_now_and_is_late():
+def test_deadline_in_past_acts_now_and_is_late():
     b = EngineBench(".set_pins 0, 1\nset.at pins, 1", start=1000)
     b.e.d = 900
     b.finish()
@@ -216,7 +216,7 @@ def test_wait_to_times_out_on_d_without_advancing_it():
     assert e.d == 10
 
 
-def test_wait_to_signal_wins_on_the_deadline_cycle():
+def test_wait_to_signal_wins_on_deadline_cycle():
     b = EngineBench("wait.to 1, pin, 0")
     b.e.timeout = True
     b.inputs = 1
@@ -283,14 +283,14 @@ def test_fifo_words_are_right_aligned_for_both_shift_directions(shift, first_bit
     assert e.x == first_bit
 
 
-def test_autopull_refills_in_the_background():
+def test_autopull_refills_in_background():
     b = EngineBench(".autopull 8\nset x, 0\nset x, 0", tx=[1, 2])
     b.tick()
     assert b.e.osr == 1
     assert list(b.e.tx) == [2]
 
 
-def test_out_stalls_on_empty_tx_then_sees_a_word_pushed_that_cycle():
+def test_out_stalls_on_empty_tx_then_sees_word_pushed_that_cycle():
     b = EngineBench(".autopull 16\nout x, 16")
     b.tick(3)
     assert b.e.pc == 0
@@ -299,17 +299,17 @@ def test_out_stalls_on_empty_tx_then_sees_a_word_pushed_that_cycle():
     assert b.e.x == 0x1234
 
 
-def test_bits_past_the_end_of_osr_read_as_zero():
+def test_bits_past_end_of_osr_read_as_zero():
     e = run("pull\nout x, 12\nout y, 8", tx=[0xABCD])
     assert (e.x, e.y) == (0xBCD, 0x0A)
 
 
-def test_out_crossing_the_threshold_keeps_shifting_the_same_word():
+def test_out_crossing_threshold_keeps_shifting_same_word():
     e = run(".autopull 8\nout x, 5\nout y, 5", tx=[0x03FF, 0])
     assert (e.x, e.y) == (0x1F, 0x1F)  # y gets bits 9:5 of the first word, as on PIO
 
 
-def test_out_pins_drives_at_most_the_window():
+def test_out_pins_drives_at_most_window():
     b = EngineBench(".out_pins 4, 2\npull\nout pins, 4", tx=[0xF])
     b.finish()
     assert b.pins == 0b11_0000
@@ -340,7 +340,7 @@ def test_autopush_word_is_right_aligned(shift, word):
     assert list(b.e.rx) == [word]
 
 
-def test_in_pins_reads_from_the_window_base():
+def test_in_pins_reads_from_window_base():
     b = EngineBench(".in_pins 4, 4\nin pins, 4\npush")
     b.inputs = 0xA0
     b.finish()
@@ -348,7 +348,7 @@ def test_in_pins_reads_from_the_window_base():
 
 
 @pytest.mark.parametrize(("shift", "isr"), [("right", 0x2000), ("left", 0b001)])
-def test_in_reads_pins_outside_the_window_as_zero(shift, isr):
+def test_in_reads_pins_outside_window_as_zero(shift, isr):
     b = EngineBench(f".in_pins 4, 1\n.in_shift {shift}\nin pins, 3")
     b.inputs = 0xFFFF
     b.finish()
@@ -356,7 +356,7 @@ def test_in_reads_pins_outside_the_window_as_zero(shift, isr):
     assert b.e.isr_count == 3  # still shifts in all 3 bits
 
 
-def test_mov_from_pins_reads_the_whole_in_window():
+def test_mov_from_pins_reads_whole_in_window():
     b = EngineBench(".in_pins 4, 2\nmov x, pins")
     b.inputs = 0xF0
     assert b.finish().e.x == 0b11
@@ -381,13 +381,13 @@ def test_push_stalls_while_rx_is_full():
     assert b.e.y == 1
 
 
-def test_iffull_uses_the_shift_count_of_the_write():
+def test_iffull_uses_shift_count_of_write():
     # Autopush off, so the threshold is 16: SET writes 8 bits, MOV writes 16
     e = run("set x, 7\nset isr, 5\npush iffull orskip\nmov isr, x\npush iffull")
     assert list(e.rx) == [7]
 
 
-def test_out_isr_count_is_the_bit_count():
+def test_out_isr_count_is_bit_count():
     assert run("pull\nout isr, 4", tx=[0xF]).isr_count == 4
 
 
@@ -401,7 +401,7 @@ def test_pull_orskip_on_empty_tx_does_nothing():
 # =========================================================================
 
 
-def test_set_pins_and_pindirs_use_the_set_window():
+def test_set_pins_and_pindirs_use_set_window():
     b = EngineBench(".set_pins 2, 3\nset pins, 0b11111\nset pindirs, 0b101").finish()
     assert b.pins == 0b11100
     assert b.dirs == 0b10100
@@ -425,7 +425,7 @@ def test_time_setp():
     assert run("set y, 0x12\nset x, 0xFF\ntime setp").p == 0x12_00FF
 
 
-def test_time_start_uses_the_counter():
+def test_time_start_uses_counter():
     assert run(".period 7\ntime start", start=1000).d == 1007
 
 
@@ -487,7 +487,7 @@ def test_crc32_matches_binascii():
     assert _crc_of(data, 0xEDB8_8320, 0xFFFF_FFFF) ^ 0xFFFF_FFFF == binascii.crc32(data)
 
 
-def test_parity_is_the_one_bit_crc():
+def test_parity_is_one_bit_crc():
     assert _crc_of(bytes([0b1011]), poly=1, init=0) == 1
     assert _crc_of(bytes([0b1001]), poly=1, init=0) == 0
 
@@ -589,7 +589,7 @@ def test_step_runs_one_instruction():
     assert cycles == [1, 1, 2, 10]
 
 
-def test_halt_abandons_a_pending_step():
+def test_halt_abandons_pending_step():
     b = EngineBench("wait 1, pin, 0")
     b.e.halt()
     b.e.step()

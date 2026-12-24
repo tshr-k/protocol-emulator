@@ -60,7 +60,7 @@ def test_delta_counts_from_previous_record():
     assert stream.decode(data) == records
 
 
-def test_delta_wraps_with_the_counter():
+def test_delta_wraps_with_counter():
     records = [stream.SyncRecord(COUNTER_MASK - 1), stream.EdgeRecord(3, 0x11)]
     data = stream.encode(records)
     assert data == _sync(COUNTER_MASK - 1) + bytes.fromhex("05 11")
@@ -112,7 +112,7 @@ def test_overflow_record_round_trip():
     assert stream.decode(data) == records
 
 
-def test_overflow_needs_its_sync():
+def test_overflow_needs_sync():
     with pytest.raises(TypeError, match="overflow"):
         stream.Encoder().encode(stream.OverflowRecord(1)) # type: ignore
     with pytest.raises(ValueError, match="followed by its SyncRecord"):
@@ -151,7 +151,7 @@ def test_empty_filler_between_records_is_skipped():
     assert stream.decode(b"\x80" * 10) == []
 
 
-def test_0x80_inside_a_record_is_data():
+def test_0x80_inside_record_is_data():
     records = [stream.SyncRecord(0x808080808080), stream.EdgeRecord(0x808080808080 + 0x80, 0x80)]
     data = stream.encode(records)
     assert data == bytes.fromhex("c0 808080808080  81 80 80")
@@ -165,7 +165,7 @@ def test_long_edge_with_extra_delta_bytes_is_accepted():
     ]
 
 
-def test_decoder_holds_a_cut_off_record():
+def test_decoder_holds_cut_off_record():
     dec = stream.Decoder()
     assert dec.feed(BASE_SYNC[:4]) == []
     assert dec.pending == 4
