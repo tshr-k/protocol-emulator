@@ -2,17 +2,18 @@
 
 The chip reports capture edges, PPS, STAMP, LATE and MATCH events as a compressed byte stream that the
 host drains with READ_STREAM. Every record type here holds an absolute 48-bit time (OVERFLOW excepted);
-the deltas exist only on the wire. Multi-byte fields are big-endian.
+the deltas exist only on the wire. Multi-byte fields are big-endian. Every record is a whole number of
+16-bit words, the width of the buffer SRAM; the reserved bytes this needs are 0.
 
     First byte   Record         Bytes  Contents
     0x00-0x7F    short edge     2      delta 0-127, then pins
-    0x81-0x86    long edge      3-8    low bits = delta byte count n (1-6), then n delta bytes, then pins
-    0xC0         SYNC           7      48-bit time
-    0xC1         PPS            7      48-bit time
-    0xC2/0xC3    STAMP E0/E1    9      48-bit time, then 16-bit X
-    0xC4/0xC5    LATE E0/E1     7      48-bit time
-    0xC6         MATCH          7      48-bit time
-    0xC7         OVERFLOW       3      16-bit count of dropped records, stopping at 0xFFFF
+    0x82/84/86   long edge      4/6/8  low bits = delta byte count n (2, 4 or 6), then pins, then n delta bytes
+    0xC0         SYNC           8      reserved byte, 48-bit time
+    0xC1         PPS            8      reserved byte, 48-bit time
+    0xC2/0xC3    STAMP E0/E1    10     reserved byte, 48-bit time, 16-bit X
+    0xC4/0xC5    LATE E0/E1     8      reserved byte, 48-bit time
+    0xC6         MATCH          8      reserved byte, 48-bit time
+    0xC7         OVERFLOW       4      reserved byte, 16-bit count of dropped records, stopping at 0xFFFF
 
 A delta counts from the previous record's time; records carrying an absolute time reset that base. A
 SYNC comes straight after every OVERFLOW, because the dropped records moved the base. The encoder also
@@ -49,8 +50,9 @@ class Tag(IntEnum):
 EMPTY = 0x80             # READ_STREAM's filler byte when the buffer is empty
 SHORT_DELTA_MAX = 0x7F   # short edge: the first byte is the delta itself
 LONG_EDGE = 0x80         # long edge: 0x80 | n, with n the delta's byte count
-LONG_DELTA_BYTES_MAX = COUNTER_BITS // 8
+LONG_DELTA_BYTES = (2, 4, 6)
 
+HEAD_BYTES = 2           # the first byte, then pins (edges) or a reserved 0 (everything else)
 TIME_BYTES = COUNTER_BITS // 8
 X_BYTES = DATA_BITS // 8
 OVERFLOW_BITS = 16
@@ -154,7 +156,8 @@ Record = TimedRecord | OverflowRecord  # OVERFLOW is the only record with no tim
 
 
 class StreamError(ValueError):
-    """Bytes that are not a valid stream: a reserved first byte, an edge with no base, a cut-off record."""
+    """Bytes that are not a valid stream: a reserved first byte, a nonzero reserved byte, an edge
+    with no base, a cut-off record."""
 
 
 # =========================================================================
@@ -163,7 +166,7 @@ class StreamError(ValueError):
 
 
 def _delta_bytes(delta: int) -> int:
-    return max(1, (delta.bit_length() + 7) // 8)
+    return next(n for n in LONG_DELTA_BYTES if delta < 1 << (8 * n))
 
 
 class Encoder:
@@ -197,7 +200,7 @@ class Encoder:
         """
         count = OverflowRecord(min(dropped, OVERFLOW_MAX)).dropped
         self._since_sync += 1
-        head = bytes([Tag.OVERFLOW]) + count.to_bytes(OVERFLOW_BITS // 8, "big")
+        head = bytes([Tag.OVERFLOW, 0]) + count.to_bytes(OVERFLOW_BITS // 8, "big")
         return head + self._encode_timed(SyncRecord(time))
 
     def _encode_timed(self, record: TimedRecord) -> bytes:
@@ -206,11 +209,10 @@ class Encoder:
                 assert self._base is not None, "encode() puts a SYNC in front of the first edge"
                 delta = (time - self._base) & COUNTER_MASK
                 if delta <= SHORT_DELTA_MAX:
-                    head = bytes([delta])
+                    data = bytes([delta, pins])
                 else:
                     n = _delta_bytes(delta)
-                    head = bytes([LONG_EDGE | n]) + delta.to_bytes(n, "big")
-                data = head + bytes([pins])
+                    data = bytes([LONG_EDGE | n, pins]) + delta.to_bytes(n, "big")
             case SyncRecord(time):
                 data = _timed(Tag.SYNC, time)
             case PpsRecord(time):
@@ -227,7 +229,7 @@ class Encoder:
 
 
 def _timed(tag: int, time: int) -> bytes:
-    return bytes([tag]) + time.to_bytes(TIME_BYTES, "big")
+    return bytes([tag, 0]) + time.to_bytes(TIME_BYTES, "big")
 
 
 def encode(records: Iterable[Record]) -> bytes:
@@ -259,7 +261,7 @@ def _is_short_edge(first: int) -> bool:
 
 
 def _is_long_edge(first: int) -> bool:
-    return LONG_EDGE < first <= LONG_EDGE | LONG_DELTA_BYTES_MAX
+    return first in [LONG_EDGE | n for n in LONG_DELTA_BYTES]
 
 
 def _is_edge(first: int) -> bool:
@@ -269,15 +271,15 @@ def _is_edge(first: int) -> bool:
 def _record_length(first: int) -> int | None:
     """Total bytes of the record starting with `first`; None if `first` is reserved."""
     if _is_short_edge(first):
-        return 2
+        return HEAD_BYTES
     if _is_long_edge(first):
-        return 2 + (first & ~LONG_EDGE)
+        return HEAD_BYTES + (first & ~LONG_EDGE)
     if first in (Tag.STAMP_E0, Tag.STAMP_E1):
-        return 1 + TIME_BYTES + X_BYTES
+        return HEAD_BYTES + TIME_BYTES + X_BYTES
     if first == Tag.OVERFLOW:
-        return 1 + OVERFLOW_BITS // 8
+        return HEAD_BYTES + OVERFLOW_BITS // 8
     if first in (Tag.SYNC, Tag.PPS, Tag.LATE_E0, Tag.LATE_E1, Tag.MATCH):
-        return 1 + TIME_BYTES
+        return HEAD_BYTES + TIME_BYTES
     return None
 
 
@@ -324,21 +326,24 @@ class Decoder:
         if _is_edge(first):
             if self._base is None:
                 raise StreamError(f"edge at offset {offset} has no time base (no SYNC since start/OVERFLOW)")
-            delta = first if _is_short_edge(first) else int.from_bytes(data[1:-1], "big")
-            record: Record = EdgeRecord((self._base + delta) & COUNTER_MASK, data[-1])
+            delta = first if _is_short_edge(first) else int.from_bytes(data[HEAD_BYTES:], "big")
+            record: Record = EdgeRecord((self._base + delta) & COUNTER_MASK, data[1])
             self._base = record.time
             return record
+        if data[1] != 0:
+            raise StreamError(f"reserved byte is {data[1]:#04x}, not 0, at offset {offset + 1}")
         if first == Tag.OVERFLOW:
             self._base = None
-            return OverflowRecord(int.from_bytes(data[1:], "big"))
+            return OverflowRecord(int.from_bytes(data[HEAD_BYTES:], "big"))
 
-        time = int.from_bytes(data[1 : 1 + TIME_BYTES], "big")
+        time = int.from_bytes(data[HEAD_BYTES : HEAD_BYTES + TIME_BYTES], "big")
         if first == Tag.SYNC:
             record = SyncRecord(time)
         elif first == Tag.PPS:
             record = PpsRecord(time)
         elif first in (Tag.STAMP_E0, Tag.STAMP_E1):
-            record = StampRecord(time, int.from_bytes(data[1 + TIME_BYTES :], "big"), first - Tag.STAMP_E0)
+            x = int.from_bytes(data[HEAD_BYTES + TIME_BYTES :], "big")
+            record = StampRecord(time, x, first - Tag.STAMP_E0)
         elif first in (Tag.LATE_E0, Tag.LATE_E1):
             record = LateRecord(time, first - Tag.LATE_E0)
         elif first == Tag.MATCH:

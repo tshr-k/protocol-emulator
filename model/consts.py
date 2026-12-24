@@ -79,6 +79,8 @@ SCALE_MAX = 7     # `out dadd` shifts its value left by SCALE (host config, 0-7)
 
 CAPTURE_PINS = 8      # capture watches P0-P7
 BUFFER_DEPTH = 512    # shared capture/replay buffer, in 16-bit words (1 KB)
+CAPTURE_QUEUE_DEPTH = 4       # entries (one per cycle with events) waiting to be written to the buffer
+OVERFLOW_RESUME_BYTES = 256   # after an overflow, capture resumes once this much of the buffer is free
 SYNC_INTERVAL = 4096  # the stream carries an absolute-time SYNC record at least this many records apart
 
 MATCH_MAX_LEN = 4     # the matcher compares the last 1-4 bytes pushed

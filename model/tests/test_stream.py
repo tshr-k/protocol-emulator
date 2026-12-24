@@ -6,11 +6,11 @@ from model import stream
 from model.consts import COUNTER_MASK, SYNC_INTERVAL
 
 BASE = 1000
-BASE_SYNC = bytes.fromhex("c0 0000000003e8")  # SYNC at BASE
+BASE_SYNC = bytes.fromhex("c0 00 0000000003e8")  # SYNC at BASE
 
 
 def _sync(time: int) -> bytes:
-    return bytes([stream.Tag.SYNC]) + time.to_bytes(6, "big")
+    return bytes([stream.Tag.SYNC, 0]) + time.to_bytes(6, "big")
 
 
 # =========================================================================
@@ -25,20 +25,23 @@ def _sync(time: int) -> bytes:
         (stream.EdgeRecord(BASE, 0x5A), "00 5a"),            # delta 0: same cycle as the SYNC
         (stream.EdgeRecord(BASE + 1, 0x01), "01 01"),
         (stream.EdgeRecord(BASE + 127, 0xFF), "7f ff"),      # largest short delta
-        # Long edges: 0x80 | byte count, then the delta, then pins
-        (stream.EdgeRecord(BASE + 128, 0x00), "81 80 00"),   # smallest long delta
-        (stream.EdgeRecord(BASE + 255, 0x80), "81 ff 80"),
-        (stream.EdgeRecord(BASE + 256, 0x01), "82 0100 01"),
-        (stream.EdgeRecord(BASE + 0x123456, 0x02), "83 123456 02"),
-        (stream.EdgeRecord((BASE + COUNTER_MASK) & COUNTER_MASK, 0x03), "86 ffffffffffff 03"),  # max delta
+        # Long edges: 0x80 | byte count, then pins, then the delta
+        (stream.EdgeRecord(BASE + 128, 0x00), "82 00 0080"),   # smallest long delta
+        (stream.EdgeRecord(BASE + 255, 0x80), "82 80 00ff"),
+        (stream.EdgeRecord(BASE + 256, 0x01), "82 01 0100"),
+        (stream.EdgeRecord(BASE + 0xFFFF, 0x02), "82 02 ffff"),
+        (stream.EdgeRecord(BASE + 0x10000, 0x02), "84 02 00010000"),
+        (stream.EdgeRecord(BASE + 0xFFFFFFFF, 0x02), "84 02 ffffffff"),
+        (stream.EdgeRecord(BASE + 0x100000000, 0x02), "86 02 000100000000"),
+        (stream.EdgeRecord((BASE + COUNTER_MASK) & COUNTER_MASK, 0x03), "86 03 ffffffffffff"),  # max delta
         # Absolute-time records
-        (stream.SyncRecord(0x0102030405AB), "c0 0102030405ab"),
-        (stream.PpsRecord(0xFFFFFFFFFFFF), "c1 ffffffffffff"),
-        (stream.StampRecord(0x10, 0xBEEF, engine=0), "c2 000000000010 beef"),
-        (stream.StampRecord(0x10, 0x0001, engine=1), "c3 000000000010 0001"),
-        (stream.LateRecord(0x2000, engine=0), "c4 000000002000"),
-        (stream.LateRecord(0x2000, engine=1), "c5 000000002000"),
-        (stream.MatchRecord(0x0A0B0C), "c6 0000000a0b0c"),
+        (stream.SyncRecord(0x0102030405AB), "c0 00 0102030405ab"),
+        (stream.PpsRecord(0xFFFFFFFFFFFF), "c1 00 ffffffffffff"),
+        (stream.StampRecord(0x10, 0xBEEF, engine=0), "c2 00 000000000010 beef"),
+        (stream.StampRecord(0x10, 0x0001, engine=1), "c3 00 000000000010 0001"),
+        (stream.LateRecord(0x2000, engine=0), "c4 00 000000002000"),
+        (stream.LateRecord(0x2000, engine=1), "c5 00 000000002000"),
+        (stream.MatchRecord(0x0A0B0C), "c6 00 0000000a0b0c"),
     ],
 )
 def test_reference_encodings(record, wire):
@@ -56,7 +59,7 @@ def test_delta_counts_from_previous_record():
         stream.EdgeRecord(BASE + 60 + 200, 3),
     ]
     data = stream.encode(records)
-    assert data == BASE_SYNC + bytes.fromhex("0a 01  c2 00000000041a 0007  0a 02  81 c8 03")
+    assert data == BASE_SYNC + bytes.fromhex("0a 01  c2 00 00000000041a 0007  0a 02  82 03 00c8")
     assert stream.decode(data) == records
 
 
@@ -77,7 +80,7 @@ def test_delta_wraps_with_counter():
 )
 def test_sync_at_start(first):
     data = stream.encode([first])
-    assert data[:7] == _sync(500)
+    assert data[:8] == _sync(500)
     assert stream.decode(data) == [stream.SyncRecord(500), first]
 
 
@@ -88,7 +91,7 @@ def test_no_extra_sync_when_stream_starts_with_one():
 def test_overflow_is_followed_straight_away_by_sync():
     enc = stream.Encoder()
     assert enc.encode(stream.EdgeRecord(5, 1)) == _sync(5) + bytes.fromhex("00 01")
-    assert enc.overflow(0x1234, 900) == bytes.fromhex("c7 1234") + _sync(900)
+    assert enc.overflow(0x1234, 900) == bytes.fromhex("c7 00 1234") + _sync(900)
     assert enc.encode(stream.EdgeRecord(910, 2)) == bytes.fromhex("0a 02")  # delta from the SYNC
 
 
@@ -96,7 +99,7 @@ def test_overflow_is_followed_straight_away_by_sync():
     ("dropped", "wire"), [(1, "0001"), (0xFFFF, "ffff"), (0x10000, "ffff"), (10**6, "ffff")]
 )
 def test_overflow_count_stops_at_max(dropped, wire):
-    assert stream.Encoder().overflow(dropped, 0)[:3] == bytes.fromhex("c7" + wire)
+    assert stream.Encoder().overflow(dropped, 0)[:4] == bytes.fromhex("c7 00" + wire)
 
 
 def test_overflow_record_round_trip():
@@ -108,7 +111,7 @@ def test_overflow_record_round_trip():
         stream.EdgeRecord(BASE + 500, 2),
     ]
     data = stream.encode(records)
-    assert data == BASE_SYNC + bytes.fromhex("01 01  c7 0003") + _sync(BASE + 500) + bytes.fromhex("00 02")
+    assert data == BASE_SYNC + bytes.fromhex("01 01  c7 00 0003") + _sync(BASE + 500) + bytes.fromhex("00 02")
     assert stream.decode(data) == records
 
 
@@ -154,12 +157,12 @@ def test_empty_filler_between_records_is_skipped():
 def test_0x80_inside_record_is_data():
     records = [stream.SyncRecord(0x808080808080), stream.EdgeRecord(0x808080808080 + 0x80, 0x80)]
     data = stream.encode(records)
-    assert data == bytes.fromhex("c0 808080808080  81 80 80")
+    assert data == bytes.fromhex("c0 00 808080808080  82 80 0080")
     assert stream.decode(data) == records
 
 
 def test_long_edge_with_extra_delta_bytes_is_accepted():
-    assert stream.decode(BASE_SYNC + bytes.fromhex("83 000005 07")) == [
+    assert stream.decode(BASE_SYNC + bytes.fromhex("84 07 00000005")) == [
         stream.SyncRecord(BASE),
         stream.EdgeRecord(BASE + 5, 7),
     ]
@@ -169,16 +172,22 @@ def test_decoder_holds_cut_off_record():
     dec = stream.Decoder()
     assert dec.feed(BASE_SYNC[:4]) == []
     assert dec.pending == 4
-    assert dec.feed(BASE_SYNC[4:] + bytes.fromhex("83 12")) == [stream.SyncRecord(BASE)]
-    assert dec.pending == 2
-    assert dec.feed(bytes.fromhex("3456 09")) == [stream.EdgeRecord(BASE + 0x123456, 9)]
+    assert dec.feed(BASE_SYNC[4:] + bytes.fromhex("84 09 12")) == [stream.SyncRecord(BASE)]
+    assert dec.pending == 3
+    assert dec.feed(bytes.fromhex("345678")) == [stream.EdgeRecord(BASE + 0x12345678, 9)]
     assert dec.pending == 0
 
 
-@pytest.mark.parametrize("first", [*range(0x87, 0xC0), *range(0xC8, 0x100)])
+@pytest.mark.parametrize("first", [0x81, 0x83, 0x85, *range(0x87, 0xC0), *range(0xC8, 0x100)])
 def test_reserved_first_byte(first):
     with pytest.raises(stream.StreamError, match="reserved"):
         stream.decode(BASE_SYNC + bytes([first, 0, 0, 0, 0, 0, 0, 0, 0]))
+
+
+@pytest.mark.parametrize("tag", list(stream.Tag))
+def test_reserved_byte_must_be_zero(tag):
+    with pytest.raises(stream.StreamError, match="reserved byte"):
+        stream.decode(bytes([tag, 1]) + bytes(8))
 
 
 def test_edge_before_any_sync():
@@ -188,10 +197,10 @@ def test_edge_before_any_sync():
 
 def test_edge_between_overflow_and_sync():
     with pytest.raises(stream.StreamError, match="no time base"):
-        stream.decode(BASE_SYNC + bytes.fromhex("c7 0001  05 01"))
+        stream.decode(BASE_SYNC + bytes.fromhex("c7 00 0001  05 01"))
 
 
-@pytest.mark.parametrize("cut", range(1, 7))
+@pytest.mark.parametrize("cut", range(1, 8))
 def test_truncated_stream(cut):
     with pytest.raises(stream.StreamError, match="partway"):
         stream.decode(BASE_SYNC[:cut])
@@ -272,6 +281,7 @@ def test_round_trip(seed):
     data = bytearray()
     it = iter(records)
     for record in it:
+        assert len(data) % 2 == 0  # every record is a whole number of 16-bit words
         if isinstance(record, stream.OverflowRecord):
             sync = next(it)
             assert isinstance(sync, stream.SyncRecord)
@@ -279,7 +289,7 @@ def test_round_trip(seed):
         else:
             data += enc.encode(record)
         if rng.random() < 0.1:
-            data += bytes([stream.EMPTY]) * rng.randrange(1, 4)
+            data += bytes([stream.EMPTY]) * rng.choice([2, 4])
 
     # Decode in chunks split at random points
     dec = stream.Decoder()
