@@ -40,7 +40,6 @@ FLAG_LATE = 1 << 4
 FLAG_TIMEOUT = 1 << 5
 FLAG_MATCH = 1 << 6   # [7] reads 0
 
-PIN_MASK = (1 << NUM_PINS) - 1
 CRC_MASK = (1 << CRC_BITS) - 1
 PC_MASK = PROG_DEPTH - 1
 
@@ -396,11 +395,7 @@ class Engine:
                 if self._jmp_taken(cond, inp):
                     self._goto(addr)
             case isa.InInstr(src=src, count=n):
-                if src is isa.Src.PINS:
-                    value = self._rotated_pins(inp.pins, self.config.in_pins)  # n bits from the base pin
-                else:
-                    value = self._read(src, inp)
-                self._shift_in(value, n)
+                self._shift_in(self._read(src, inp), n)
                 if self.config.autopush is not None and self.isr_count >= self.config.autopush:
                     self._push(out)
             case isa.OutInstr(dest=dest, count=n):
@@ -481,17 +476,11 @@ class Engine:
 
     # Operands ----------------------------------------------------------
 
-    @staticmethod
-    def _rotated_pins(pins: int, window: tuple[int, int] | None) -> int:
-        """The pins with the window's base pin at bit 0."""
-        base = window[0] if window else 0
-        return ((pins >> base) | (pins << (NUM_PINS - base))) & PIN_MASK
-
     def _read(self, src: isa.Src, inp: EngineIn) -> int:
         match src:
-            case isa.Src.PINS:  # the IN window's pins
-                count = self.config.in_pins[1] if self.config.in_pins else 0
-                return self._rotated_pins(inp.pins, self.config.in_pins) & _mask(count)
+            case isa.Src.PINS:  # the IN window with its base pin at bit 0; pins outside it read as 0
+                base, count = self.config.in_pins or (0, 0)
+                return ((inp.pins >> base) | (inp.pins << (NUM_PINS - base))) & _mask(count)
             case isa.Src.OSR:
                 return self.osr
             case isa.Src.X:

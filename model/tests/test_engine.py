@@ -348,6 +348,15 @@ def test_in_pins_reads_from_the_window_base():
     assert list(b.e.rx) == [0xA]
 
 
+@pytest.mark.parametrize(("shift", "isr"), [("right", 0x2000), ("left", 0b001)])
+def test_in_reads_pins_outside_the_window_as_zero(shift, isr):
+    b = Bench(f".in_pins 4, 1\n.in_shift {shift}\nin pins, 3")
+    b.inputs = 0xFFFF
+    b.finish()
+    assert b.e.isr == isr
+    assert b.e.isr_count == 3  # still shifts in all 3 bits
+
+
 def test_mov_from_pins_reads_the_whole_in_window():
     b = Bench(".in_pins 4, 2\nmov x, pins")
     b.inputs = 0xF0

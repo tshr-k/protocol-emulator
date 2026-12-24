@@ -15,7 +15,7 @@ Directives set the engine config the program expects. The host writes it with th
     .period N               P, added to D after every `.at` instruction
     .out_pins base, count   OUT window (count 1-16); MOV to PINS uses it too
     .set_pins base, count   SET window (count 1-8)
-    .in_pins base, count    IN window (count 1-16); MOV from PINS uses it too
+    .in_pins base, count    IN window (count 1-16); MOV from PINS uses it too. Pins outside it read as 0
     .jmp_pin n              the pin `jmp pin` tests
 
 A program that uses a pin window or `jmp pin` must give its directive; there is no default.

@@ -95,7 +95,7 @@ CRC_READ_DESTS = frozenset({Dest.X, Dest.Y, Dest.OSR, Dest.ISR})
 class Src(IntEnum):
     """Source, shared by IN (bits 10:8) and MOV (bits 2:0). Value 6 is reserved."""
 
-    PINS = 0   # the IN window
+    PINS = 0   # the IN window; bits past its end read as 0
     OSR = 1
     X = 2
     Y = 3
