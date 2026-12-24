@@ -18,7 +18,7 @@ contract, item 2).
 from collections import deque
 from dataclasses import dataclass, field
 
-from . import isa
+from . import isa, stream
 from .consts import (
     CRC_BITS,
     DATA_BITS,
@@ -88,20 +88,6 @@ class EngineIn:
     events: int = 0  # the shared events at the start of this cycle
 
 
-@dataclass(frozen=True)
-class StampRecord:
-    time: int  # 48-bit counter value
-    x: int
-
-
-@dataclass(frozen=True)
-class LateRecord:
-    time: int  # 48-bit counter value of the late action
-
-
-Record = StampRecord | LateRecord
-
-
 @dataclass
 class EngineOut:
     """What the engine did on one cycle. Masks say which pins or events a field writes."""
@@ -114,7 +100,7 @@ class EngineOut:
     events_clear: int = 0
     irq: bool = False
     rx_push: int | None = None  # word pushed to the RX FIFO, for the matcher
-    records: list[Record] = field(default_factory=list)
+    records: list[stream.StampRecord | stream.LateRecord] = field(default_factory=list)
 
 
 # =========================================================================
@@ -125,7 +111,8 @@ class EngineOut:
 class Engine:
     """One engine. `tick()` advances one cycle; the other public methods are the host's view."""
 
-    def __init__(self) -> None:
+    def __init__(self, index: int = 0) -> None:
+        self.index = index  # which engine this is (E0 or E1), for the records it logs
         self._words = [0] * PROG_DEPTH
         self._prog: list[isa.Instr | None] = [isa.decode(0)] * PROG_DEPTH  # None = illegal word
         self.config = EngineConfig()
@@ -313,7 +300,7 @@ class Engine:
                 return
             if now != self.d:
                 self.late = True
-                out.records.append(LateRecord(inp.counter))
+                out.records.append(stream.LateRecord(inp.counter, self.index))
                 if self.config.late_halt:
                     self.halt()
                     return
@@ -423,7 +410,7 @@ class Engine:
                     self._pull()
             case isa.TimeInstr(flags=flags):  # applied in order: STAMP, SETP, NOW, ADD
                 if isa.TimeFlag.STAMP in flags:
-                    out.records.append(StampRecord(inp.counter, self.x))
+                    out.records.append(stream.StampRecord(inp.counter, self.x, self.index))
                 if isa.TimeFlag.SETP in flags:
                     self.p = ((self.y & 0xFF) << DATA_BITS) | self.x
                 if isa.TimeFlag.NOW in flags:

@@ -162,18 +162,20 @@ A free-running 48-bit cycle counter is the chip's only clock. PPS discipline hap
 - **Capture:** watches P0–P7 through a host-set mask. Any masked change logs an edge record: the time since the previous record, plus all 8 pin values.
 - **Buffer:** records queue in a 512 × 16 SRAM (1 KB), drained by the host over SPI. When it fills, records are dropped and counted, and an OVERFLOW record says how many. Nothing is ever lost silently.
 
-**Stream records** (deltas count from the previous record's time; records carrying an absolute time reset that base)
+**Stream records** (deltas count from the previous record's time; records carrying an absolute time reset that base. Multi-byte fields are big-endian.)
 
 | First byte | Record | Total bytes | Contents |
 | --- | --- | --- | --- |
-| `0x00`–`0x7F` | Short edge | 2 | Delta of 1–128 cycles in the first byte, pins in the second |
-| `0x81`–`0x86` | Long edge | 3–8 | Low bits give the delta's byte count (1–6), then the delta, then pins |
-| `0xC0` | SYNC | 7 | 48-bit absolute time; sent at start, after an overflow, and every 4,096 records |
+| `0x00`–`0x7F` | Short edge | 2 | Delta of 0–127 cycles in the first byte, pins in the second |
+| `0x81`–`0x86` | Long edge | 3–8 | Low bits give the delta's byte count (1–6), then the delta, then pins; used for deltas of 128 and up, with the fewest bytes that fit |
+| `0xC0` | SYNC | 7 | 48-bit absolute time; sent at start, straight after every OVERFLOW, and every 4,096 records |
 | `0xC1` | PPS | 7 | 48-bit time of the PPS edge |
 | `0xC2`/`0xC3` | STAMP E0/E1 | 9 | 48-bit time + the engine's X |
 | `0xC4`/`0xC5` | LATE E0/E1 | 7 | 48-bit time the late action happened |
 | `0xC6` | MATCH | 7 | 48-bit time the trigger fired |
-| `0xC7` | OVERFLOW | 3 | 16-bit count of dropped records |
+| `0xC7` | OVERFLOW | 3 | 16-bit count of dropped records; stops at 65,535 rather than wrapping |
+
+A delta of 0 happens when an edge falls on the same cycle as the record before it, such as a SYNC or STAMP. Dropped records leave the delta base wrong, so a SYNC comes straight after every OVERFLOW. `0x80` is never a record: READ\_STREAM sends it when the buffer is empty, and since records enter the buffer whole, it only ever appears between records. All other first bytes (`0x87`–`0xBF`, `0xC8`–`0xFF`) are reserved.
 
 **Bandwidth budget:** SPI at 6 MHz moves about 750 KB/s, so roughly 375,000 short edges per second can stream live. Faster bursts fill the 1 KB buffer, which holds 512 short edges. A 1 Mbaud UART (up to 1,000,000 edges per second) therefore gets captured into the buffer and drained afterwards.
 

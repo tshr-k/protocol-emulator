@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from model import stream
 from model.asm import assemble
 from model.consts import FIFO_DEPTH, OUTPUT_LATENCY, PC_CHANGE_CYCLES
 from model.engine import (
@@ -18,15 +19,13 @@ from model.engine import (
     EngineConfig,
     EngineIn,
     EngineOut,
-    LateRecord,
-    StampRecord,
     next_events,
 )
 
 PROGRAMS = Path(__file__).parents[2] / "programs"
 
 
-class Bench:
+class EngineBench:
     """One engine driven cycle by cycle, with just enough of a chip around it.
 
     It keeps the pin values the engine drives and records every change, merges event writes the way the
@@ -75,14 +74,14 @@ class Bench:
             self.tick()
         pytest.fail(f"not done after {limit} cycles (pc = {self.e.pc})")
 
-    def finish(self, limit: int = 10_000) -> "Bench":
+    def finish(self, limit: int = 10_000) -> "EngineBench":
         """Run until the program reaches the final `end_` loop."""
         self.run_until(lambda: self.e.pc == self.prog.labels["end_"], limit)
         return self
 
 
 def run(src: str, **kwargs) -> Engine:
-    return Bench(src, **kwargs).finish().e
+    return EngineBench(src, **kwargs).finish().e
 
 
 # =========================================================================
@@ -91,13 +90,13 @@ def run(src: str, **kwargs) -> Engine:
 
 
 def test_one_cycle_per_instruction():
-    b = Bench("set x, 1\nset x, 2\nset x, 3")
+    b = EngineBench("set x, 1\nset x, 2\nset x, 3")
     b.tick(2)
     assert (b.e.pc, b.e.x) == (2, 2)
 
 
 def test_taken_jump_costs_an_extra_cycle():
-    b = Bench("jmp skip\nset x, 1\nskip: set x, 2")
+    b = EngineBench("jmp skip\nset x, 1\nskip: set x, 2")
     b.tick(PC_CHANGE_CYCLES)
     assert (b.e.pc, b.e.x) == (2, 0)  # the second cycle is the bubble
     b.tick()
@@ -105,13 +104,13 @@ def test_taken_jump_costs_an_extra_cycle():
 
 
 def test_untaken_jump_costs_one_cycle():
-    b = Bench("set x, 1\njmp !x, 0\nset y, 5")
+    b = EngineBench("set x, 1\njmp !x, 0\nset y, 5")
     b.tick(3)
     assert b.e.y == 5
 
 
 def test_pc_write_costs_an_extra_cycle():
-    b = Bench("set pc, 2\nset x, 1\nset x, 2")
+    b = EngineBench("set pc, 2\nset x, 1\nset x, 2")
     b.tick(2)
     assert b.e.x == 0
     b.tick()
@@ -124,7 +123,7 @@ def test_pc_write_costs_an_extra_cycle():
 
 
 def test_at_acts_on_the_deadline_cycle():
-    b = Bench(".period 10\n.set_pins 0, 1\ntime start\nset.at pins, 1\nset.at pins, 0").finish()
+    b = EngineBench(".period 10\n.set_pins 0, 1\ntime start\nset.at pins, 1\nset.at pins, 0").finish()
     assert b.edges == [(10, 1), (20, 0)]  # the pad follows OUTPUT_LATENCY later; the chip's job
     assert not b.e.late
     assert OUTPUT_LATENCY == 1
@@ -136,7 +135,7 @@ def test_advance_comes_after_the_instructions_own_effect():
 
 
 def test_deadline_compare_is_wrap_safe():
-    b = Bench(".set_pins 0, 1\nset.at pins, 1", start=0xFFFF_FFF8)
+    b = EngineBench(".set_pins 0, 1\nset.at pins, 1", start=0xFFFF_FFF8)
     b.e.d = 0x4  # 12 cycles ahead, across the 32-bit wrap
     b.finish()
     assert b.edges == [(0x1_0000_0004, 1)]
@@ -144,43 +143,43 @@ def test_deadline_compare_is_wrap_safe():
 
 
 def test_deadline_in_the_past_acts_now_and_is_late():
-    b = Bench(".set_pins 0, 1\nset.at pins, 1", start=1000)
+    b = EngineBench(".set_pins 0, 1\nset.at pins, 1", start=1000)
     b.e.d = 900
     b.finish()
     assert b.edges == [(1000, 1)]
     assert b.e.late
-    assert b.records == [LateRecord(1000)]
+    assert b.records == [stream.LateRecord(1000)]
 
 
 def test_late_halt_stops_before_acting():
-    b = Bench(".late halt\n.set_pins 0, 1\nset.at pins, 1", start=50)
+    b = EngineBench(".late halt\n.set_pins 0, 1\nset.at pins, 1", start=50)
     b.e.d = 10
     b.tick()
     assert b.e.halted and b.e.late
-    assert b.records == [LateRecord(50)]
+    assert b.records == [stream.LateRecord(50)]
     assert b.edges == []
 
 
 def test_late_record_comes_before_stamp():
-    b = Bench("set x, 7\ntime.at stamp", start=100)
+    b = EngineBench("set x, 7\ntime.at stamp", start=100)
     b.e.d = 0
     b.finish()
-    assert b.records == [LateRecord(101), StampRecord(101, 7)]
+    assert b.records == [stream.LateRecord(101), stream.StampRecord(101, 7)]
 
 
 def test_at_with_fifo_acts_when_both_allow():
-    b = Bench(".period 10\ntime start\npull.at")
+    b = EngineBench(".period 10\ntime start\npull.at")
     b.run_until(lambda: b.cycle == 15)
     assert b.e.pc == 1  # D was reached at 10, but TX is empty
     b.e.push_tx(0xBEEF)  # write-through: visible to this cycle's tick
     b.tick()
     assert b.e.osr == 0xBEEF
-    assert b.records == [LateRecord(15)]
+    assert b.records == [stream.LateRecord(15)]
     assert b.e.d == 20
 
 
 def test_skipped_at_transfer_still_waits_and_advances():
-    b = Bench(".period 10\ntime start\npull.at orskip").finish()
+    b = EngineBench(".period 10\ntime start\npull.at orskip").finish()
     assert b.e.d == 20
     assert not b.e.late
     assert b.cycle == 10 + 1  # acted on cycle 10, the deadline
@@ -192,7 +191,7 @@ def test_skipped_at_transfer_still_waits_and_advances():
 
 
 def test_wait_pin():
-    b = Bench(".set_pins 0, 1\nwait 1, pin, 3\nset pins, 1")
+    b = EngineBench(".set_pins 0, 1\nwait 1, pin, 3\nset pins, 1")
     b.tick(5)
     assert b.e.pc == 0
     b.inputs = 1 << 3
@@ -218,7 +217,7 @@ def test_wait_to_times_out_on_d_without_advancing_it():
 
 
 def test_wait_to_signal_wins_on_the_deadline_cycle():
-    b = Bench("wait.to 1, pin, 0")
+    b = EngineBench("wait.to 1, pin, 0")
     b.e.timeout = True
     b.inputs = 1
     b.finish()
@@ -226,7 +225,7 @@ def test_wait_to_signal_wins_on_the_deadline_cycle():
 
 
 def test_wait_pps():
-    b = Bench("wait 1, pps")
+    b = EngineBench("wait 1, pps")
     b.tick(3)
     assert b.e.pc == 0
     b.pps = True
@@ -269,7 +268,7 @@ def _expected_uart_edges(byte: int, start: int, period: int) -> list[tuple[int, 
 
 
 def test_uart_tx_edges():
-    b = Bench((PROGRAMS / "uart_tx.asm").read_text(), tx=[0x55])
+    b = EngineBench((PROGRAMS / "uart_tx.asm").read_text(), tx=[0x55])
     b.tick(5000)
     # `time start` runs at cycle 2, so the start bit is at 2 + P
     assert b.edges == _expected_uart_edges(0x55, start=2 + 417, period=417)
@@ -285,14 +284,14 @@ def test_fifo_words_are_right_aligned_for_both_shift_directions(shift, first_bit
 
 
 def test_autopull_refills_in_the_background():
-    b = Bench(".autopull 8\nset x, 0\nset x, 0", tx=[1, 2])
+    b = EngineBench(".autopull 8\nset x, 0\nset x, 0", tx=[1, 2])
     b.tick()
     assert b.e.osr == 1
     assert list(b.e.tx) == [2]
 
 
 def test_out_stalls_on_empty_tx_then_sees_a_word_pushed_that_cycle():
-    b = Bench(".autopull 16\nout x, 16")
+    b = EngineBench(".autopull 16\nout x, 16")
     b.tick(3)
     assert b.e.pc == 0
     b.e.push_tx(0x1234)
@@ -311,7 +310,7 @@ def test_out_crossing_the_threshold_keeps_shifting_the_same_word():
 
 
 def test_out_pins_drives_at_most_the_window():
-    b = Bench(".out_pins 4, 2\npull\nout pins, 4", tx=[0xF])
+    b = EngineBench(".out_pins 4, 2\npull\nout pins, 4", tx=[0xF])
     b.finish()
     assert b.pins == 0b11_0000
 
@@ -333,7 +332,7 @@ def test_mov_osr_makes_it_full():
 
 @pytest.mark.parametrize(("shift", "word"), [("right", 0x4D), ("left", 0xD4)])
 def test_autopush_word_is_right_aligned(shift, word):
-    b = Bench(f".in_pins 0, 4\n.in_shift {shift}\n.autopush 8\nin pins, 4\nin pins, 4")
+    b = EngineBench(f".in_pins 0, 4\n.in_shift {shift}\n.autopush 8\nin pins, 4\nin pins, 4")
     b.inputs = 0xD
     b.tick()
     b.inputs = 0x4
@@ -342,7 +341,7 @@ def test_autopush_word_is_right_aligned(shift, word):
 
 
 def test_in_pins_reads_from_the_window_base():
-    b = Bench(".in_pins 4, 4\nin pins, 4\npush")
+    b = EngineBench(".in_pins 4, 4\nin pins, 4\npush")
     b.inputs = 0xA0
     b.finish()
     assert list(b.e.rx) == [0xA]
@@ -350,7 +349,7 @@ def test_in_pins_reads_from_the_window_base():
 
 @pytest.mark.parametrize(("shift", "isr"), [("right", 0x2000), ("left", 0b001)])
 def test_in_reads_pins_outside_the_window_as_zero(shift, isr):
-    b = Bench(f".in_pins 4, 1\n.in_shift {shift}\nin pins, 3")
+    b = EngineBench(f".in_pins 4, 1\n.in_shift {shift}\nin pins, 3")
     b.inputs = 0xFFFF
     b.finish()
     assert b.e.isr == isr
@@ -358,13 +357,13 @@ def test_in_reads_pins_outside_the_window_as_zero(shift, isr):
 
 
 def test_mov_from_pins_reads_the_whole_in_window():
-    b = Bench(".in_pins 4, 2\nmov x, pins")
+    b = EngineBench(".in_pins 4, 2\nmov x, pins")
     b.inputs = 0xF0
     assert b.finish().e.x == 0b11
 
 
 def test_autopush_stalls_while_rx_is_full():
-    b = Bench(".autopush 16\nl: in null, 16\njmp l")
+    b = EngineBench(".autopush 16\nl: in null, 16\njmp l")
     b.tick(50)
     assert len(b.e.rx) == FIFO_DEPTH
     assert b.e.pc == 0
@@ -374,7 +373,7 @@ def test_autopush_stalls_while_rx_is_full():
 
 
 def test_push_stalls_while_rx_is_full():
-    b = Bench("push\npush\npush\npush\npush\nset y, 1")
+    b = EngineBench("push\npush\npush\npush\npush\nset y, 1")
     b.tick(20)
     assert (b.e.pc, b.e.y) == (4, 0)
     b.e.pop_rx()
@@ -403,7 +402,7 @@ def test_pull_orskip_on_empty_tx_does_nothing():
 
 
 def test_set_pins_and_pindirs_use_the_set_window():
-    b = Bench(".set_pins 2, 3\nset pins, 0b11111\nset pindirs, 0b101").finish()
+    b = EngineBench(".set_pins 2, 3\nset pins, 0b11111\nset pindirs, 0b101").finish()
     assert b.pins == 0b11100
     assert b.dirs == 0b10100
 
@@ -415,7 +414,7 @@ def test_mov_operations():
 
 
 def test_mov_flags():
-    b = Bench("mov x, flags")
+    b = EngineBench("mov x, flags")
     b.e.late = True
     b.e.match = True
     b.events = 0b0101
@@ -446,13 +445,13 @@ def test_jmp_not_txe(tx, x):
 
 
 def test_jmp_pin():
-    b = Bench(".jmp_pin 5\njmp pin, yes\nset x, 1\njmp end_\nyes: set x, 2")
+    b = EngineBench(".jmp_pin 5\njmp pin, yes\nset x, 1\njmp end_\nyes: set x, 2")
     b.inputs = 1 << 5
     assert b.finish().e.x == 2
 
 
 def test_matcher_set_wins_over_jmp_match_clear():
-    b = Bench("l: jmp match, l")
+    b = EngineBench("l: jmp match, l")
     b.e.match = True
     b.e.set_match()
     b.tick()
@@ -461,7 +460,7 @@ def test_matcher_set_wins_over_jmp_match_clear():
 
 
 def test_evt():
-    b = Bench("evt raise, 0b0011, irq\nevt clear, 0b0001")
+    b = EngineBench("evt raise, 0b0011, irq\nevt clear, 0b0001")
     out = b.tick()
     assert (out.events_raise, out.irq) == (0b0011, True)
     assert b.tick().events_clear == 0b0001
@@ -474,7 +473,7 @@ def test_evt():
 
 
 def _crc_of(data: bytes, poly: int, init: int) -> int:
-    b = Bench(".autopull 8\ncrc reset|osr\nl: out null, 8\njmp l", poly=poly, init=init)
+    b = EngineBench(".autopull 8\ncrc reset|osr\nl: out null, 8\njmp l", poly=poly, init=init)
     pending = list(data)
     for _ in range(len(data) * 4 + 20):
         while pending and len(b.e.tx) < FIFO_DEPTH:
@@ -494,7 +493,7 @@ def test_parity_is_the_one_bit_crc():
 
 
 def test_crc_read_and_reset():
-    b = Bench("crc read|high, x\ncrc read, y\ncrc reset|osr\ncrc reset", init=0xAA)
+    b = EngineBench("crc read|high, x\ncrc read, y\ncrc reset|osr\ncrc reset", init=0xAA)
     b.e.crc = 0x1234_5678
     e = b.finish().e
     assert (e.x, e.y, e.crc) == (0x1234, 0x5678, 0xAA)
@@ -563,7 +562,7 @@ def test_configure_replaces_p():
 
 
 def test_reset_keeps_program_memory():
-    b = Bench("set x, 5").finish()
+    b = EngineBench("set x, 5").finish()
     b.e.reset()
     assert (b.e.halted, b.e.x, b.e.pc) == (True, 0, 0)
     b.e.run()
@@ -576,7 +575,7 @@ def test_reset_keeps_program_memory():
 
 
 def test_step_runs_one_instruction():
-    b = Bench(".period 10\nset x, 1\njmp next\nnext: time start\nset.at x, 9")
+    b = EngineBench(".period 10\nset x, 1\njmp next\nnext: time start\nset.at x, 9")
     b.e.halt()
     cycles = []
     for _ in range(4):
@@ -591,7 +590,7 @@ def test_step_runs_one_instruction():
 
 
 def test_halt_abandons_a_pending_step():
-    b = Bench("wait 1, pin, 0")
+    b = EngineBench("wait 1, pin, 0")
     b.e.halt()
     b.e.step()
     b.tick(3)
@@ -611,7 +610,7 @@ def test_step_is_ignored_while_running():
 
 
 def test_next_wake():
-    b = Bench(".period 100\ntime start\nset.at x, 1")
+    b = EngineBench(".period 100\ntime start\nset.at x, 1")
     b.tick()
     assert b.e.next_wake(b.cycle) == 0       # running
     b.tick()
@@ -623,6 +622,6 @@ def test_next_wake():
 
 
 def test_next_wake_waiting_on_input():
-    b = Bench("wait 1, pin, 0")
+    b = EngineBench("wait 1, pin, 0")
     b.tick()
     assert b.e.next_wake(b.cycle) is None
