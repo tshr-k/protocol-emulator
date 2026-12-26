@@ -142,7 +142,7 @@ bit:    set.at pins, 1     ; bit starts at D
 
 Every guarantee is stated in cycles of `clk`. Firmware and tests rely on these, and the formal proofs check them.
 
-1. **Issue:** each instruction takes 1 cycle, and one that changes PC (a taken JMP, or a write to PC) takes 2. Program SRAM reads are synchronous, so the next address must be ready a cycle ahead; a new PC is registered before it reaches the SRAM, keeping the SRAM-output-to-SRAM-address path out of the timing, so the word fetched in between is discarded and a jump costs one bubble. Only stalls add more.
+1. **Issue:** each instruction takes 1 cycle, and one that changes PC (a taken JMP, or a write to PC) takes 2. Program SRAM reads are synchronous, so the next address must be ready a cycle ahead; a new PC is registered before it reaches the SRAM, keeping the SRAM-output-to-SRAM-address path out of the timing, so the word fetched in between is discarded and a jump costs one bubble. A halted engine has already fetched the word at PC, so RUN and STEP start without one. Only stalls add more.
 2. **Deadline actions:** a `.at` instruction stalls until the cycle where the counter reaches D and acts on that cycle; a pin change reaches the pad one cycle later (a fixed output latency of 1). If the instruction also has to wait for a FIFO, it acts on the first cycle at or after D when the FIFO allows.
 3. **Wrap-safe compare:** D counts as reached when (counter − D), read as signed 32-bit, is ≥ 0. Deadlines can sit up to 2^31 cycles (44.7 s) ahead.
 4. **Advance:** after each `.at` instruction, D ← D + P, applied after the instruction's own effect on D. With P = 0, D stays put.
@@ -230,7 +230,7 @@ The host (the demo board's RP2040) talks SPI mode 0, MSB first, at up to 6 MHz. 
 | `0x41` | READ\_TIME | 6 bytes out | The counter, latched as the command byte ends |
 | `0x42` | EXEC | engine, then one 16-bit instruction | Runs one instruction on a halted engine, completing like a STEP (setup and debugging) |
 
-Command arguments are 1 byte each, except the LOAD\_BUFFER address, which is 2. Program and buffer addresses count 16-bit words. A register updates once all 32 bits of its value have arrived.
+Command arguments are 1 byte each, except the LOAD\_BUFFER address, which is 2. Program and buffer addresses count 16-bit words. A register updates once all 32 bits of its value have arrived. A count or threshold above its maximum acts as the maximum, but reads back as written. Writes to read-only registers and to addresses with no register do nothing.
 
 **Register map** (8-bit addresses, 32-bit registers. Configuration resets to 0, and unused bits read 0)
 
@@ -238,7 +238,7 @@ Command arguments are 1 byte each, except the LOAD\_BUFFER address, which is 2. 
 | --- | --- | --- |
 | `0x00` | ID | [31:16] chip ID, `0x5045`; [15:8] major and [7:0] minor spec version (read-only) |
 | `0x01` | CTRL | [0] E0 RUN, [1] E1 RUN, [4] E0 STEP, [5] E1 STEP, [8] capture enable, [9] matcher enable, [31:16] write mask for [15:0] |
-| `0x02` | STATUS | E0: [0] halted, [1] LATE, [2] TIMEOUT, [3] any error (ERR ≠ 0). E1: the same in [11:8]. [26:16] buffer level in bytes, [31] overflow: records are being dropped now (read-only) |
+| `0x02` | STATUS | E0: [0] halted, [1] LATE, [2] TIMEOUT, [3] any error (ERR ≠ 0). E1: the same in [11:8]. [26:16] buffer level in bytes (in replay mode, bytes not yet sent), [31] overflow: records are being dropped now (read-only) |
 | `0x03`, `0x04` | IRQ\_EN, IRQ\_STATUS | [0] stream ready, [1] overflow. E0: [8] late, [9] any error, [10] EVT with IRQ. E1: the same in [18:16] |
 | `0x05` | CAP\_CFG | [7:0] capture pin mask, [8] glitch filter enable, for all pins and PPS |
 | `0x06` | BUF\_CFG | [0] mode (0 capture, 1 replay), [1] replay engine, [13:4] replay length in words (0–512), [26:16] stream-ready level in bytes |
@@ -247,7 +247,7 @@ Command arguments are 1 byte each, except the LOAD\_BUFFER address, which is 2. 
 | `0x0B`, `0x0C` | PPS\_OUT\_AT | Counter value for the next PPS\_OUT pulse. `0x0B`: low 32 bits. `0x0C`: high 16 in [15:0], pulse width − 1 in cycles in [31:16]; writing it arms the pulse |
 | `0x10` | MATCH\_PATTERN | [31:0], with the newest bits lowest: 8-bit words `9F` then `04` are `0x9F04` |
 | `0x11` | MATCH\_MASK | [31:0], 1 = compare this bit |
-| `0x12` | MATCH\_CFG | [2] source engine, [3] auto re-arm, [5:4] TRIG (0 off, 1 pulse, 2 toggle, 3 reserved), [6] set MATCH, [7] log a record, [11:8] events to raise, [31:16] TRIG pulse width − 1 in cycles |
+| `0x12` | MATCH\_CFG | [2] source engine, [3] auto re-arm, [5:4] TRIG (0 off, 1 pulse, 2 toggle, 3 acts as off), [6] set MATCH, [7] log a record, [11:8] events to raise, [31:16] TRIG pulse width − 1 in cycles |
 
 **Per-engine registers** (add the offset to `0x20` for E0 or `0x40` for E1)
 
@@ -265,9 +265,11 @@ Command arguments are 1 byte each, except the LOAD\_BUFFER address, which is 2. 
 | `+0xB` | FIFO levels | [2:0] TX, [6:4] RX (read-only) |
 | `+0xC` | ERR | [4:0], listed below; writing 1 to a bit clears it |
 
-- **CTRL:** a write changes only the bits whose mask bit, 16 places higher, is 1, so `0x00020002` starts E1 and leaves E0 alone. The mask reads 0. RUN clears itself when the engine halts. STEP, on a halted engine, runs until one instruction completes, including any stall, then clears itself; writing 0 abandons it. Matcher enable clears itself after a one-shot match.
-- **Interrupts:** the IRQ pin is high while any bit is set in both IRQ\_STATUS and IRQ\_EN. Writing 1 to an IRQ\_STATUS bit clears it, except stream ready and any error, which follow their condition: drain the buffer, or clear ERR. The stream is ready when the buffer is not empty and holds at least the stream-ready level.
-- **Buffer replay:** set mode 1 with length 0, load the words with LOAD\_BUFFER, then write the length. The words go from address 0 into the replay engine's TX FIFO as space allows.
+- **CTRL:** a write changes only the bits whose mask bit, 16 places higher, is 1, so `0x00020002` starts E1 and leaves E0 alone. The mask reads 0. RUN clears itself when the engine halts. STEP, on a halted engine, runs until one instruction completes, including any stall, then clears itself; writing 0 abandons it. If one write sets both RUN and STEP, RUN wins. Matcher enable clears itself after a one-shot match.
+- **EXEC:** runs the instruction as a STEP would, with STEP reading 1 until it completes. PC doesn't move unless the instruction changes it. RUN, or writing 0 to STEP, abandons it. It is ignored while the engine runs.
+- **Interrupts:** the IRQ pin is high while any bit is set in both IRQ\_STATUS and IRQ\_EN. Writing 1 to an IRQ\_STATUS bit clears it, except stream ready and any error, which follow their condition: drain the buffer, or clear ERR. The stream is ready when the buffer is not empty and holds at least the stream-ready level. The other bits are set as their event happens, whether or not IRQ\_EN enables them; overflow is set when dropping starts.
+- **Buffer replay:** set mode 1 with length 0, load the words with LOAD\_BUFFER, then write the length. The words go from address 0 into the replay engine's TX FIFO as space allows, at most one per cycle. Every BUF\_CFG write in mode 1 starts again from address 0. Changing the mode empties the buffer. In mode 1 nothing is logged; back in mode 0 the capture stream starts afresh with a SYNC. LOAD\_BUFFER does nothing in mode 0.
+- **PPS\_OUT:** acts like a `.at` pin write, so the pulse starts at the pad 1 cycle after the counter reaches the set time. A time already past never fires. Writing `0x0B` cancels a scheduled pulse, so a half-written time can't fire.
 
 If a new late action lands on the same cycle the host clears LATE, LATE stays set. ERR holds sticky error bits, each cleared by writing 1 to it: [0] ILLEGAL (a reserved instruction; the engine halts), [1] TX\_OVERFLOW (PUSH\_TX to a full FIFO; the word is dropped), [2] RX\_UNDERFLOW (POP\_RX from an empty FIFO; it reads 0), [3] LOAD\_WHILE\_RUNNING (LOAD\_PROG while the engine runs; the write is ignored) and [4] BAD\_PINCFG (an OUT or SET window touches the input-only P8–P11, where writes do nothing). Any set bit raises the IRQ if enabled in IRQ\_EN. Direction writes to the output-only P12–P15 are ignored, since they are always outputs.
 

@@ -16,6 +16,7 @@ contract, item 2).
 """
 
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from . import isa, stream
@@ -55,6 +56,13 @@ ERR_BAD_PINCFG = 1 << 4          # an OUT or SET window touches the input-only P
 
 def _mask(bits: int) -> int:
     return (1 << bits) - 1
+
+
+def _decode(word: int) -> isa.Instr | None:
+    try:
+        return isa.decode(word)
+    except isa.IllegalInstruction:
+        return None
 
 
 # =========================================================================
@@ -169,6 +177,7 @@ class Engine:
         self.rx: deque[int] = deque()
         self._bubble = 0
         self.step_pending = False  # CTRL STEP bit; self-clears once one instruction completes
+        self._exec_word: int | None = None  # the instruction EXEC supplied, run in place of the one at PC
         self._retired = False
         self._stalled = False
         self._wake_at: int | None = None
@@ -179,6 +188,11 @@ class Engine:
         """Write the engine's config registers. The host is the master: this replaces P too."""
         self.config = config
         self.p = config.period & P_MASK
+        self.check_windows()
+
+    def check_windows(self) -> None:
+        """Set BAD_PINCFG if a pin window can't work. Happens on each PINCFG write."""
+        config = self.config
         if (self._window_pins(config.out_pins) | self._window_pins(config.set_pins)) & INPUT_ONLY_PINS:
             self.errors |= ERR_BAD_PINCFG
 
@@ -193,7 +207,7 @@ class Engine:
         """The host writes 1s to ERR."""
         self.errors &= ~mask
 
-    def load(self, words: list[int] | tuple[int, ...], start: int = 0) -> None:
+    def load(self, words: Sequence[int], start: int = 0) -> None:
         """Write program memory (LOAD_PROG). Ignored, setting an error, unless the engine is halted."""
         if not self.halted:
             self.errors |= ERR_LOAD_WHILE_RUNNING
@@ -202,26 +216,39 @@ class Engine:
             raise ValueError(f"program runs past address {PROG_DEPTH - 1}")
         for addr, word in enumerate(words, start):
             self._words[addr] = word
-            try:
-                self._prog[addr] = isa.decode(word)
-            except isa.IllegalInstruction:
-                self._prog[addr] = None
+            self._prog[addr] = _decode(word)
 
     def run(self) -> None:
         self.halted = False
+        self.abandon_step()
 
     def halt(self) -> None:
         self.halted = True
+        self.abandon_step()
+
+    def abandon_step(self) -> None:
+        """Clear STEP, giving up on a stalled STEP or EXEC. Safe because instructions are atomic."""
         self.step_pending = False
+        self._exec_word = None
 
     def step(self) -> None:
         """Set STEP in CTRL: a halted engine runs until one instruction completes, then halts again.
 
         An instruction that stalls (a `.at` before D, a WAIT, a FIFO) keeps the step pending until it
-        completes; `halt()` abandons it, which is safe because instructions are atomic.
+        completes; `abandon_step()` gives up on it.
         """
         if self.halted:
             self.step_pending = True
+
+    def exec(self, word: int) -> None:
+        """EXEC: run one instruction the host supplies, completing like a STEP.
+
+        PC doesn't move unless the instruction itself changes it. Ignored while the engine is running; an
+        EXEC that is still pending is replaced.
+        """
+        if self.halted:
+            self.step_pending = True
+            self._exec_word = word
 
     @property
     def _active(self) -> bool:
@@ -289,9 +316,11 @@ class Engine:
             self._retired = False
             self._cycle(inp, out)
             if self._retired:
-                self.step_pending = False
+                self.abandon_step()
             if self._active:
                 self._background_pull()
+        else:
+            self._bubble = 0  # a halted engine has time to fetch the word at PC
         if self._match_pending:  # set wins over a clear on the same cycle
             self.match, self._match_pending = True, False
         return out
@@ -306,7 +335,7 @@ class Engine:
             self._bubble -= 1
             return
 
-        instr = self._prog[self.pc]
+        instr = self._prog[self.pc] if self._exec_word is None else _decode(self._exec_word)
         if instr is None:
             self.halt()
             self.errors |= ERR_ILLEGAL
@@ -331,7 +360,7 @@ class Engine:
                     self.halt()
                     return
 
-        self._next_pc = (self.pc + 1) & PC_MASK
+        self._next_pc = self._following_pc
         self._jumped = False
         self._execute(instr, inp, now, out)
         if instr.at:
@@ -340,6 +369,11 @@ class Engine:
         self._retired = True
         if self._jumped:
             self._bubble = PC_CHANGE_CYCLES - ISSUE_CYCLES
+
+    @property
+    def _following_pc(self) -> int:
+        """Where PC goes if the instruction doesn't jump."""
+        return self.pc if self._exec_word is not None else (self.pc + 1) & PC_MASK
 
     def _stall(self, wake_at: int | None) -> None:
         self._stalled = True
@@ -397,7 +431,7 @@ class Engine:
         else:
             self._stall(self.d if instr.to else None)
             return
-        self.pc = (self.pc + 1) & PC_MASK
+        self.pc = self._following_pc
         self._retired = True
 
     # Execution ---------------------------------------------------------

@@ -7,6 +7,7 @@ from model.asm import assemble
 from model.chip import Chip, ChipIn
 from model.consts import INPUT_LATENCY, MATCH_TRIG_LATENCY, OUTPUT_LATENCY
 from model.matcher import MatchConfig, Trig
+from model.registers import Reg
 
 PROGRAMS = Path(__file__).parents[2] / "programs"
 PARK = "\nend_: jmp end_"  # park here instead of running into empty program memory
@@ -14,10 +15,9 @@ PARK = "\nend_: jmp end_"  # park here instead of running into empty program mem
 
 def load(chip: Chip, index: int, src: str) -> None:
     prog = assemble(src + PARK)
-    engine = chip.engines[index]
-    engine.configure(prog.config)
-    engine.load(prog.words)
-    engine.run()
+    chip.configure(index, prog.config)
+    chip.load_prog(index, prog.words)
+    chip.write_reg(Reg.CTRL, 0x10001 << index)
 
 
 def make(e0: str = "", e1: str = "") -> Chip:
@@ -313,8 +313,8 @@ def test_records_from_same_cycle_go_in_fixed_order():
 
 
 def arm(chip: Chip, **config) -> None:
-    chip.matcher.configure(MatchConfig(**config))
-    chip.matcher.enable()
+    chip.configure_matcher(MatchConfig(**config))
+    chip.write_reg(Reg.CTRL, 0x0200_0200)
 
 
 @pytest.mark.parametrize("engine", [0, 1])

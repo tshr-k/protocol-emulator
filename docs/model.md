@@ -11,7 +11,9 @@ model/
   isa.py       opcodes, instruction dataclasses, encode()/decode()
   asm.py       assembler and disassembler: labels, .at/.to, config directives (P, pin windows, shift and autopull/autopush settings)
   engine.py    one engine's architectural state + tick()
-  chip.py      counter, 2 engines, pin resolution, edge and PPS capture, matcher, host API
+  chip.py      counter, 2 engines, pin resolution, edge and PPS capture, matcher, PPS_OUT, host commands
+  registers.py the register map: field layouts, reads and writes, IRQs
+  replay.py    feeds the shared buffer to an engine's TX FIFO
   matcher.py   match-and-act: the 32-bit window, re-arming and TRIG
   capture.py   the capture stream's queue, encoder timing and buffer
   stream.py    stream record encode/decode (shared with host tools)
