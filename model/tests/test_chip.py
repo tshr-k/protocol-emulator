@@ -5,7 +5,8 @@ import pytest
 from model import stream
 from model.asm import assemble
 from model.chip import Chip, ChipIn
-from model.consts import INPUT_LATENCY, OUTPUT_LATENCY
+from model.consts import INPUT_LATENCY, MATCH_TRIG_LATENCY, OUTPUT_LATENCY
+from model.matcher import MatchConfig, Trig
 
 PROGRAMS = Path(__file__).parents[2] / "programs"
 PARK = "\nend_: jmp end_"  # park here instead of running into empty program memory
@@ -303,6 +304,82 @@ def test_records_from_same_cycle_go_in_fixed_order():
         stream.LateRecord(t, 1),
         stream.StampRecord(t, 9, 1),
         stream.EdgeRecord(t, 1),
+    ]
+
+
+# =========================================================================
+# Matcher
+# =========================================================================
+
+
+def arm(chip: Chip, **config) -> None:
+    chip.matcher.configure(MatchConfig(**config))
+    chip.matcher.enable()
+
+
+@pytest.mark.parametrize("engine", [0, 1])
+def test_trig_changes_exact_latency_after_push(engine):
+    src = "set x, 5\nmov isr, x\nset y, 0\npush"  # pushes on cycle 3
+    chip = make(**{f"e{engine}": src})
+    arm(chip, pattern=5, mask=0xFFFF, engine=engine, trig=Trig.PULSE)
+    levels = [chip.tick().trig for _ in range(10)]
+    assert levels.index(True) == 3 + MATCH_TRIG_LATENCY
+    assert levels.count(True) == 1
+
+
+def test_matcher_ignores_other_engine():
+    chip = make("push", "mov isr, x\npush")
+    arm(chip, engine=0, trig=Trig.PULSE)
+    assert not any(chip.tick().trig for _ in range(10))
+
+
+def test_autopush_feeds_matcher_word_length():
+    # P0 is high from cycle 0, but the first IN runs before that gets through the synchroniser
+    chip = make(".in_pins 0, 1\n.autopush 3\n.in_shift right\nl: in pins, 1\njmp l")
+    arm(chip, pattern=0b110_111_111, mask=0x3FF)
+    for _ in range(40):
+        chip.tick(ChipIn(1))
+        if not chip.matcher.enabled:
+            break
+    assert list(chip.engines[0].rx) == [0b110, 0b111, 0b111]
+
+
+def test_match_flag_event_and_trig_arrive_together():
+    # E0 pushes on cycle 1, and both of E1's ways of noticing act on the cycle TRIG changes
+    seen = 1 + MATCH_TRIG_LATENCY
+    chip = make("mov isr, x\npush", "wait 1, event, 2\ntime stamp")
+    arm(chip, trig=Trig.PULSE, set_match=True, events=0b100)
+    for _ in range(seen):
+        assert not chip.tick().trig
+        assert chip.engines[1].pc == 0
+    assert [engine.match for engine in chip.engines] == [True, True]
+    assert chip.events == 0b100
+    assert chip.tick().trig
+    assert chip.engines[1].pc == 1
+
+
+def test_unselected_actions_do_not_happen():
+    chip = capture(e0="mov isr, x\npush")
+    arm(chip)
+    tick(chip, 10)
+    assert not chip.matcher.enabled  # it fired
+    assert (chip.events, chip.engines[0].match, chip.engines[1].match) == (0, False, False)
+    chip.set_capture(False)
+    assert drain(chip) == []
+
+
+def test_match_record_follows_stamps_and_precedes_edge():
+    # E0 pushes on cycle 1, so the matcher fires on cycle 2; both engines stamp then, and an edge arrives
+    chip = capture(0x01, "mov isr, x\npush\ntime stamp", "set y, 0\nset y, 0\ntime stamp")
+    arm(chip, log=True)
+    tick(chip, 10, pins=1)
+    chip.set_capture(False)
+    assert drain(chip) == [
+        stream.SyncRecord(2),
+        stream.StampRecord(2, 0, 0),
+        stream.StampRecord(2, 0, 1),
+        stream.MatchRecord(2),
+        stream.EdgeRecord(2, 1),
     ]
 
 

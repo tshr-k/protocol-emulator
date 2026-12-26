@@ -151,7 +151,7 @@ Every guarantee is stated in cycles of `clk`. Firmware and tests rely on these, 
 7. **Inputs:** pin values seen by engines and capture are 2 cycles old (the synchroniser). That includes an engine reading back a pin the chip drives, P12–P15 included. The optional glitch filter gives each input the majority of its last 3 samples, which removes isolated 1-cycle pulses and adds 1 more cycle. It covers P0–P15 and PPS, for engines and capture alike, so captured times match what the engines saw. Capture reports raw timestamps; the host subtracts the constant.
 8. **Cross-engine:** both engines read one counter, so `.at` actions with the same D land on the same cycle. If both engines write the same pin's value or direction on the same cycle, E0's write wins.
 9. **PPS:** a PPS rising edge latches the counter into PPS\_LAST, with the same input latency as the pins. To be sure of being seen, a pulse must stay high for more than 1 cycle, or more than (N + 1)/2 cycles with the glitch filter on, where N is the filter's sample count (3, so 2 cycles).
-10. **Match:** TRIG changes exactly 2 cycles after the cycle the final matching word is pushed into an engine's RX path. This is a formal proof target.
+10. **Match:** TRIG responds exactly 2 cycles after the cycle the final matching word is pushed into an engine's RX path: it toggles, or a pulse starts, or a pulse already under way restarts. This is a formal proof target.
 
 ## Timebase, PPS and capture stream
 
@@ -175,7 +175,7 @@ A free-running 48-bit cycle counter is the chip's only clock. PPS discipline hap
 | `0xC1` | PPS | 8 | Reserved byte, 48-bit time of the PPS edge |
 | `0xC2`/`0xC3` | STAMP E0/E1 | 10 | Reserved byte, 48-bit time, the engine's X |
 | `0xC4`/`0xC5` | LATE E0/E1 | 8 | Reserved byte, 48-bit time the late action happened |
-| `0xC6` | MATCH | 8 | Reserved byte, 48-bit time the trigger fired |
+| `0xC6` | MATCH | 8 | Reserved byte, 48-bit time the window matched, 1 cycle before TRIG changes |
 | `0xC7` | OVERFLOW | 4 | Reserved byte, 16-bit count of dropped records; stops at 65,535 rather than wrapping |
 
 Records from the same cycle go in a fixed order: PPS, E0 LATE, E0 STAMP, E1 LATE, E1 STAMP, MATCH, then the edge. With the edge last, its delta is 0 whenever another record shares its cycle, so it stays short.
@@ -194,8 +194,9 @@ Match-and-act is one small shared block; replay needs no hardware of its own, be
 - The host sets PATTERN and MASK (32 bits each). The window is checked after every push, and a match fires when it equals PATTERN in every bit where MASK is 1.
 - Enabling the matcher clears the window, so bits not yet received read 0. Pushing an empty ISR shifts nothing and cannot fire.
 - On a match it can do any mix of: pulse or toggle TRIG, set MATCH in both engines (a set wins over a `jmp match` clearing it on the same cycle), raise a shared event (waking an engine blocked in WAIT, e.g. one about to replay), and log a MATCH record.
-- One-shot or auto re-arm, set by the host.
-- TRIG changes exactly 2 cycles after the final matching word is pushed (timing contract, item 10).
+- One-shot or auto re-arm, set by the host. After a one-shot match, later pushes are ignored, even one on the very next cycle. With auto re-arm the window carries on, so matches can overlap.
+- For a word pushed on cycle T, the window is checked on T + 1, which is also the MATCH record's time. On T + 2, TRIG responds (timing contract, item 10) and engines can see MATCH and the events.
+- A TRIG pulse always runs to its full width, even once the matcher is disabled. A match during a pulse restarts it, so TRIG stays high. To give every match its own rising edge, keep the pulse shorter than the time between matches; toggle mode gives one edge per match at any spacing. Setting the TRIG action to off drives TRIG low at once.
 
 **Replay**
 

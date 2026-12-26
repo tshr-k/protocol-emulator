@@ -1,13 +1,15 @@
-"""The whole chip: the cycle counter, both engines, the pins they share and the capture stream.
+"""The whole chip: the cycle counter, both engines, the pins they share, the matcher and the
+capture stream.
 
 `Chip.tick()` advances one clock cycle. Each cycle runs in a fixed order:
 
 1. The input synchronisers and glitch filter move on, giving both engines the same view of the pins, PPS
    and events.
-2. Both engines run.
-3. Their pin and event writes are merged. These take effect at the end of the cycle, so the result never
+2. The matcher checks the word pushed on the previous cycle.
+3. Both engines run.
+4. Their pin and event writes are merged. These take effect at the end of the cycle, so the result never
    depends on which engine ran first.
-4. Everything logged on this cycle goes to the capture stream.
+5. Everything logged on this cycle goes to the capture stream.
 """
 
 from collections import deque
@@ -27,6 +29,7 @@ from .consts import (
     OUTPUT_ONLY_PINS,
 )
 from .engine import Engine, EngineIn, EngineOut, next_events
+from .matcher import Matcher
 
 _CAPTURE_MASK = (1 << CAPTURE_PINS) - 1
 
@@ -45,11 +48,13 @@ class ChipOut:
 
     pins: int  # levels on the driven pins; 0 for the others
     enabled: int  # which pins the chip drives; an undriven P0-P7 pin is left to the outside world
+    trig: bool = False
 
 
 class Chip:
     def __init__(self) -> None:
         self.engines = tuple(Engine(i) for i in range(NUM_ENGINES))
+        self.matcher = Matcher()
         self.stream = StreamBuffer()
         self.reset()
 
@@ -70,6 +75,7 @@ class Chip:
         self.capture_mask = 0
         self.pps_last = 0
         self.pps_count = 0
+        self.matcher.reset()
         self.stream.reset()
 
     # Host interface ----------------------------------------------------
@@ -98,7 +104,7 @@ class Chip:
             open_drain |= engine.config.od_mask
         released = open_drain & self._pin_values  # an open-drain pin only ever drives low
         enabled = (self._pin_dirs & ~released) | OUTPUT_ONLY_PINS
-        return ChipOut(self._pin_values & enabled, enabled)
+        return ChipOut(self._pin_values & enabled, enabled, self.matcher.trig)
 
     def tick(self, inp: ChipIn = ChipIn()) -> ChipOut:
         """Advance one clock cycle. Returns what the chip drove during it."""
@@ -111,12 +117,19 @@ class Chip:
         self._samples.append(self._sync.popleft())
         seen = self._majority() if self.glitch_filter else self._samples[-1]
 
+        match = self.matcher.config
+        matched = self.matcher.check()
+        if matched and match.set_match:
+            for engine in self.engines:
+                engine.set_match()
+
         engine_in = EngineIn(self.counter, seen.pins, seen.pps, self.events)
         outs = [engine.tick(engine_in) for engine in self.engines]
 
         self._write_pins(outs)
-        self.events = next_events(self.events, outs)
-        records = self._log(seen, outs)
+        self.events = next_events(self.events, outs, match.events if matched else 0)
+        self.matcher.push(outs[match.engine].rx_push, outs[match.engine].rx_bits)
+        records = self._log(seen, outs, matched and match.log)
         self.stream.tick(self.counter, records if self.capture_enabled else [])
         self.counter = (self.counter + 1) & COUNTER_MASK
         return out
@@ -137,7 +150,7 @@ class Chip:
             self._pin_values = (self._pin_values & ~values) | (out.pin_values & values)
             self._pin_dirs = (self._pin_dirs & ~dirs) | (out.dir_values & dirs)
 
-    def _log(self, seen: ChipIn, outs: list[EngineOut]) -> list[stream.TimedRecord]:
+    def _log(self, seen: ChipIn, outs: list[EngineOut], matched: bool) -> list[stream.TimedRecord]:
         """This cycle's records, in stream order.
 
         The edge goes last: any record before it moves the delta base to this cycle, so its delta is 0
@@ -150,6 +163,8 @@ class Chip:
             records.append(stream.PpsRecord(self.counter))
         for out in outs:
             records += out.records
+        if matched:
+            records.append(stream.MatchRecord(self.counter))
         if (seen.pins ^ self._seen.pins) & self.capture_mask:
             records.append(stream.EdgeRecord(self.counter, seen.pins & _CAPTURE_MASK))
         self._seen = seen

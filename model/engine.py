@@ -124,7 +124,8 @@ class EngineOut:
     events_raise: int = 0
     events_clear: int = 0
     irq: bool = False
-    rx_push: int | None = None  # word pushed to the RX FIFO, for the matcher
+    rx_push: int = 0  # word pushed to the RX FIFO, for the matcher
+    rx_bits: int = 0  # how many bits ISR held when it was pushed; 0 if nothing was, or ISR was empty
     records: list[stream.StampRecord | stream.LateRecord] = field(default_factory=list)
 
 
@@ -583,7 +584,7 @@ class Engine:
     def _push(self, out: EngineOut) -> None:
         word = self.isr >> (DATA_BITS - self.isr_count) if self.config.in_shift_right else self.isr
         self.rx.append(word)
-        out.rx_push = word
+        out.rx_push, out.rx_bits = word, self.isr_count
         self.isr, self.isr_count = 0, 0
 
     def _pull(self) -> None:
