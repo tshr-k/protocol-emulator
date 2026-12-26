@@ -39,10 +39,12 @@ OUTPUT_LATENCY = 1
 
 # Every input pin (the PPS input included) passes through a 2-flop synchroniser, so the values
 # engines and capture see are this many cycles old. Capture timestamps are raw; the host subtracts
-# this. The optional glitch filter takes a majority of 3 samples and adds 1 more cycle.
+# this. The optional glitch filter gives every input the majority of its last GLITCH_FILTER_SAMPLES
+# samples. A change gets through once more than half of them have it, so the filter removes isolated
+# pulses of up to GLITCH_FILTER_LATENCY cycles and delays everything else by that much.
 INPUT_LATENCY = 2
-GLITCH_FILTER_SAMPLES = 3
-GLITCH_FILTER_LATENCY = 1
+GLITCH_FILTER_SAMPLES = 3  # must be odd, so that there is always a majority
+GLITCH_FILTER_LATENCY = GLITCH_FILTER_SAMPLES // 2
 
 # The matcher's TRIG output changes exactly this many cycles after the final matching word is
 # pushed into the watched engine's RX path.

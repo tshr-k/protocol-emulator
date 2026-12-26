@@ -23,7 +23,7 @@ One clock domain at a 48 MHz target (one cycle = 20.83 ns), and 16 engine-visibl
 - **Clock:** 48 MHz is 32 × USB low-speed's 1.5 MHz, so those edges carry no quantisation jitter. Everything else rounds to the nearest cycle.
 - **Single domain:** every pin input, host SPI included, passes through a 2-flop synchroniser and is sampled by `clk`. The host SPI clock must therefore stay at or below `clk`/8 (6 MHz).
 - **Reset:** `rst_n` is synchronised, and every register comes out of reset; nothing relies on power-up values.
-- **Open-drain:** writing 0 drives the pin low; writing 1 releases it (output disabled), so an external pull-up raises it. This is how I2C works on P0–P7.
+- **Open-drain:** writing 0 drives the pin low; writing 1 releases it (output disabled), so an external pull-up raises it. This is how I2C works on P0–P7. A pin is open-drain if either engine's OD\_MASK includes it.
 
 ## Engine
 
@@ -148,9 +148,9 @@ Every guarantee is stated in cycles of `clk`. Firmware and tests rely on these, 
 4. **Advance:** after each `.at` instruction, D ← D + P, applied after the instruction's own effect on D. With P = 0, D stays put.
 5. **Late:** if a `.at` instruction acts on a cycle after D (it issued after D, or a FIFO held it past D), LATE is set and a LATE marker goes into the stream. With the late policy set to halt, LATE is still set and logged, but the engine stops before acting. If the instruction also logs a STAMP, the LATE record comes first.
 6. **Timeout:** `WAIT.to` ends on its condition or on D, whichever comes first (the condition, if both fall on the same cycle). Ending on D sets TIMEOUT and does not advance D.
-7. **Inputs:** pin values seen by engines and capture are 2 cycles old (the synchroniser). The optional 3-sample glitch filter adds 1 more. Capture reports raw timestamps; the host subtracts the constant.
-8. **Cross-engine:** both engines read one counter, so `.at` actions with the same D land on the same cycle.
-9. **PPS:** a PPS rising edge latches the counter into PPS\_LAST, with the same 2-cycle input latency.
+7. **Inputs:** pin values seen by engines and capture are 2 cycles old (the synchroniser). That includes an engine reading back a pin the chip drives, P12–P15 included. The optional glitch filter gives each input the majority of its last 3 samples, which removes isolated 1-cycle pulses and adds 1 more cycle. It covers P0–P15 and PPS, for engines and capture alike, so captured times match what the engines saw. Capture reports raw timestamps; the host subtracts the constant.
+8. **Cross-engine:** both engines read one counter, so `.at` actions with the same D land on the same cycle. If both engines write the same pin's value or direction on the same cycle, E0's write wins.
+9. **PPS:** a PPS rising edge latches the counter into PPS\_LAST, with the same input latency as the pins. To be sure of being seen, a pulse must stay high for more than 1 cycle, or more than (N + 1)/2 cycles with the glitch filter on, where N is the filter's sample count (3, so 2 cycles).
 10. **Match:** TRIG changes exactly 2 cycles after the cycle the final matching word is pushed into an engine's RX path. This is a formal proof target.
 
 ## Timebase, PPS and capture stream
@@ -160,9 +160,10 @@ A free-running 48-bit cycle counter is the chip's only clock. PPS discipline hap
 - **Counter:** 48 bits, +1 every cycle, never adjusted. It wraps after about 67.9 days at 48 MHz.
 - **PPS (v0, software discipline):** each PPS edge latches the counter into PPS\_LAST and logs a PPS record. The host servo fits cycles-per-second and offset, converts timestamps to real time, and schedules real-time events (such as PPS\_OUT on the next second) as cycle counts. A hardware-disciplined clock is an open decision below.
 - **Capture:** watches P0–P7 through a host-set mask. Any masked change logs an edge record: the time since the previous record, plus all 8 pin values.
-- **Queue:** a 4-entry queue sits in front of the buffer, because several records can land on one cycle and most take several cycles to write. One entry holds everything that happened on one cycle, with its time. The encoder writes the records out one 16-bit word per cycle, except on cycles when an SPI read uses the SRAM.
+- **Capture enable:** turns the whole stream on or off, not just the edges. With it on and a mask of 0, only PPS, STAMP, LATE and MATCH records are logged. PPS\_LAST and PPS\_COUNT update either way. Turning it on starts a new stream with a SYNC; turning it off still writes out what is queued.
+- **Queue:** a 4-entry queue sits in front of the buffer, because several records can land on one cycle and most take several cycles to write. One entry holds everything that happened on one cycle, with its time. The encoder writes the records out one 16-bit word per cycle, except on cycles when an SPI read uses the SRAM. A slot can be reused from the cycle after its entry's last word is written.
 - **Buffer:** records wait in a 512 × 16 SRAM (1 KB), drained by the host over SPI.
-- **Overflow:** dropping starts when an event finds the queue full, or the encoder finds no room in the buffer for its next record. That record and all later ones are dropped and counted until the queue is empty and the buffer has at least 256 bytes free. An OVERFLOW with the count and a SYNC then go in, and capture resumes. Nothing is ever lost silently.
+- **Overflow:** dropping starts when an event finds the queue full, or the encoder finds no room in the buffer for its next record. If a SYNC is due before that record, both must fit or neither goes in. That record and all later ones are dropped and counted until the queue is empty and the buffer has at least 256 bytes free. An OVERFLOW with the count and a SYNC then go in, and capture resumes. Nothing is ever lost silently.
 
 **Stream records** (deltas count from the previous record's time; records carrying an absolute time reset that base. Multi-byte fields are big-endian. Every record is a whole number of 16-bit words, and reserved bytes are 0.)
 
@@ -238,7 +239,7 @@ Command arguments are 1 byte each, except the LOAD\_BUFFER address, which is 2. 
 | `0x01` | CTRL | [0] E0 RUN, [1] E1 RUN, [4] E0 STEP, [5] E1 STEP, [8] capture enable, [9] matcher enable, [31:16] write mask for [15:0] |
 | `0x02` | STATUS | E0: [0] halted, [1] LATE, [2] TIMEOUT, [3] any error (ERR ≠ 0). E1: the same in [11:8]. [26:16] buffer level in bytes, [31] overflow: records are being dropped now (read-only) |
 | `0x03`, `0x04` | IRQ\_EN, IRQ\_STATUS | [0] stream ready, [1] overflow. E0: [8] late, [9] any error, [10] EVT with IRQ. E1: the same in [18:16] |
-| `0x05` | CAP\_CFG | [7:0] capture pin mask, [8] glitch filter enable |
+| `0x05` | CAP\_CFG | [7:0] capture pin mask, [8] glitch filter enable, for all pins and PPS |
 | `0x06` | BUF\_CFG | [0] mode (0 capture, 1 replay), [1] replay engine, [13:4] replay length in words (0–512), [26:16] stream-ready level in bytes |
 | `0x08`, `0x09` | PPS\_LAST | Counter at the last PPS edge. `0x08`: low 32 bits. `0x09`: high 16 in [15:0], latched when `0x08` is read |
 | `0x0A` | PPS\_COUNT | [31:0] PPS edges seen |
