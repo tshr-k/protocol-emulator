@@ -151,7 +151,7 @@ Every guarantee is stated in cycles of `clk`. Firmware and tests rely on these, 
 7. **Inputs:** pin values seen by engines and capture are 2 cycles old (the synchroniser). The optional 3-sample glitch filter adds 1 more. Capture reports raw timestamps; the host subtracts the constant.
 8. **Cross-engine:** both engines read one counter, so `.at` actions with the same D land on the same cycle.
 9. **PPS:** a PPS rising edge latches the counter into PPS\_LAST, with the same 2-cycle input latency.
-10. **Match:** TRIG changes exactly 2 cycles after the cycle the final matching byte enters an engine's RX path. This is a formal proof target.
+10. **Match:** TRIG changes exactly 2 cycles after the cycle the final matching word is pushed into an engine's RX path. This is a formal proof target.
 
 ## Timebase, PPS and capture stream
 
@@ -189,11 +189,12 @@ Match-and-act is one small shared block; replay needs no hardware of its own, be
 
 **Match-and-act**
 
-- Watches the RX path of one engine (host selects E0 or E1). The low 8 bits of every word pushed there shift into a 4-byte window.
-- The host sets PATTERN (32 bits), MASK (32 bits) and LEN (1–4 bytes). A match fires when the last LEN bytes equal PATTERN under MASK.
+- Watches the RX path of one engine (host selects E0 or E1). Each word pushed there shifts into a 32-bit window by its own length, the number of bits ISR held (1–16). The window is therefore the last 32 bits received, whatever the word size: four 8-bit words, two 16-bit words, or three 9-bit words and part of a fourth. The newest word is in the low bits, as the host would read it.
+- The host sets PATTERN and MASK (32 bits each). The window is checked after every push, and a match fires when it equals PATTERN in every bit where MASK is 1.
+- Enabling the matcher clears the window, so bits not yet received read 0. Pushing an empty ISR shifts nothing and cannot fire.
 - On a match it can do any mix of: pulse or toggle TRIG, set MATCH in both engines (a set wins over a `jmp match` clearing it on the same cycle), raise a shared event (waking an engine blocked in WAIT, e.g. one about to replay), and log a MATCH record.
 - One-shot or auto re-arm, set by the host.
-- TRIG changes exactly 2 cycles after the final matching byte arrives (timing contract, item 10).
+- TRIG changes exactly 2 cycles after the final matching word is pushed (timing contract, item 10).
 
 **Replay**
 
@@ -223,36 +224,60 @@ The host (the demo board's RP2040) talks SPI mode 0, MSB first, at up to 6 MHz. 
 | `0x20` | PUSH\_TX | engine, then 16-bit words | Fills an engine's TX FIFO |
 | `0x21` | POP\_RX | engine, then words out | Drains an engine's RX FIFO |
 | `0x30` | READ\_STREAM | stream bytes out until CS goes high | Drains the capture stream; `0x80` means empty |
-| `0x31` | LOAD\_BUFFER | address, then 16-bit words | Preloads the shared buffer for replay |
+| `0x31` | LOAD\_BUFFER | 2-byte address, then 16-bit words | Preloads the shared buffer for replay |
 | `0x41` | READ\_TIME | 6 bytes out | The counter, latched as the command byte ends |
 | `0x42` | EXEC | engine, then one 16-bit instruction | Runs one instruction on a halted engine, completing like a STEP (setup and debugging) |
 
-**Register map** (8-bit addresses, 32-bit registers)
+Command arguments are 1 byte each, except the LOAD\_BUFFER address, which is 2. Program and buffer addresses count 16-bit words. A register updates once all 32 bits of its value have arrived.
 
-| Address | Register | Contents |
+**Register map** (8-bit addresses, 32-bit registers. Configuration resets to 0, and unused bits read 0)
+
+| Address | Register | Bits |
 | --- | --- | --- |
-| `0x00` | ID | Chip ID and spec version (read-only) |
-| `0x01` | CTRL | Per engine: RUN, and STEP (on a halted engine, runs until one instruction completes, including any stall, then self-clears; writing 0 abandons it). Capture enable, matcher enable |
-| `0x02` | STATUS | Halted, LATE, TIMEOUT and any-error (ERR ≠ 0) per engine, buffer level, overflow (read-only) |
-| `0x03`, `0x04` | IRQ\_EN, IRQ\_STATUS | Which events raise the IRQ pin; writing 1 to an IRQ\_STATUS bit clears it |
-| `0x05` | CAP\_CFG | Capture pin mask, glitch filter enable |
-| `0x06` | BUF\_CFG | Shared buffer used for capture or for replay |
-| `0x08`, `0x09` | PPS\_LAST | Counter at the last PPS edge (low 32, high 16) |
-| `0x0A` | PPS\_COUNT | PPS edges seen |
-| `0x0B`, `0x0C` | PPS\_OUT\_AT | Counter value for the next PPS\_OUT pulse |
-| `0x10`–`0x12` | MATCH\_PATTERN, MATCH\_MASK, MATCH\_CFG | Pattern, mask, length, source engine, actions, re-arm, TRIG width |
-| `0x20`+ / `0x40`+ | E0 / E1 block | PINCFG, SHIFTCFG (directions, thresholds, late policy, SCALE for `out dadd`), OD\_MASK, P, D, CRC\_POLY, CRC\_INIT, PC, X, Y, FLAGS, FIFO levels, ERR |
+| `0x00` | ID | [31:16] chip ID, `0x5045`; [15:8] major and [7:0] minor spec version (read-only) |
+| `0x01` | CTRL | [0] E0 RUN, [1] E1 RUN, [4] E0 STEP, [5] E1 STEP, [8] capture enable, [9] matcher enable, [31:16] write mask for [15:0] |
+| `0x02` | STATUS | E0: [0] halted, [1] LATE, [2] TIMEOUT, [3] any error (ERR ≠ 0). E1: the same in [11:8]. [26:16] buffer level in bytes, [31] overflow: records are being dropped now (read-only) |
+| `0x03`, `0x04` | IRQ\_EN, IRQ\_STATUS | [0] stream ready, [1] overflow. E0: [8] late, [9] any error, [10] EVT with IRQ. E1: the same in [18:16] |
+| `0x05` | CAP\_CFG | [7:0] capture pin mask, [8] glitch filter enable |
+| `0x06` | BUF\_CFG | [0] mode (0 capture, 1 replay), [1] replay engine, [13:4] replay length in words (0–512), [26:16] stream-ready level in bytes |
+| `0x08`, `0x09` | PPS\_LAST | Counter at the last PPS edge. `0x08`: low 32 bits. `0x09`: high 16 in [15:0], latched when `0x08` is read |
+| `0x0A` | PPS\_COUNT | [31:0] PPS edges seen |
+| `0x0B`, `0x0C` | PPS\_OUT\_AT | Counter value for the next PPS\_OUT pulse. `0x0B`: low 32 bits. `0x0C`: high 16 in [15:0], pulse width − 1 in cycles in [31:16]; writing it arms the pulse |
+| `0x10` | MATCH\_PATTERN | [31:0], with the newest bits lowest: 8-bit words `9F` then `04` are `0x9F04` |
+| `0x11` | MATCH\_MASK | [31:0], 1 = compare this bit |
+| `0x12` | MATCH\_CFG | [2] source engine, [3] auto re-arm, [5:4] TRIG (0 off, 1 pulse, 2 toggle, 3 reserved), [6] set MATCH, [7] log a record, [11:8] events to raise, [31:16] TRIG pulse width − 1 in cycles |
 
-D and PC are writable only while that engine is halted; X, Y, FLAGS and FIFO levels are read-only debug views. ERR holds sticky error bits, each cleared by writing 1 to it: [0] ILLEGAL (a reserved instruction; the engine halts), [1] TX\_OVERFLOW (PUSH\_TX to a full FIFO; the word is dropped), [2] RX\_UNDERFLOW (POP\_RX from an empty FIFO; it reads 0), [3] LOAD\_WHILE\_RUNNING (LOAD\_PROG while the engine runs; the write is ignored) and [4] BAD\_PINCFG (an OUT or SET window touches the input-only P8–P11, where writes do nothing). Any set bit raises the IRQ if enabled in IRQ\_EN. Direction writes to the output-only P12–P15 are ignored, since they are always outputs.
+**Per-engine registers** (add the offset to `0x20` for E0 or `0x40` for E1)
+
+| Offset | Register | Bits |
+| --- | --- | --- |
+| `+0x0` | PINCFG | [3:0] OUT base, [7:4] SET base, [11:8] IN base, [15:12] JMP pin, [20:16] OUT count (0–16), [25:21] IN count (0–16), [29:26] SET count (0–8). A count of 0 means the window is unused |
+| `+0x1` | SHIFTCFG | [0] OUT direction and [1] IN direction (0 right, 1 left), [2] late policy (0 flag, 1 halt), [6:4] SCALE for `out dadd`, [12:8] autopull and [20:16] autopush thresholds (1–16, 0 = off) |
+| `+0x2` | OD\_MASK | [7:0] open-drain pins, P0–P7 |
+| `+0x3` | P | [23:0] |
+| `+0x4` | D | [31:0], writable only while halted |
+| `+0x5`, `+0x6` | CRC\_POLY, CRC\_INIT | [31:0] each |
+| `+0x7` | PC | [7:0], writable only while halted |
+| `+0x8`, `+0x9` | X, Y | [15:0] each (read-only) |
+| `+0xA` | FLAGS | [7:0], as MOV reads it. Read-only, except that writing 1 to [4] clears LATE |
+| `+0xB` | FIFO levels | [2:0] TX, [6:4] RX (read-only) |
+| `+0xC` | ERR | [4:0], listed below; writing 1 to a bit clears it |
+
+- **CTRL:** a write changes only the bits whose mask bit, 16 places higher, is 1, so `0x00020002` starts E1 and leaves E0 alone. The mask reads 0. RUN clears itself when the engine halts. STEP, on a halted engine, runs until one instruction completes, including any stall, then clears itself; writing 0 abandons it. Matcher enable clears itself after a one-shot match.
+- **Interrupts:** the IRQ pin is high while any bit is set in both IRQ\_STATUS and IRQ\_EN. Writing 1 to an IRQ\_STATUS bit clears it, except stream ready and any error, which follow their condition: drain the buffer, or clear ERR. The stream is ready when the buffer is not empty and holds at least the stream-ready level.
+- **Buffer replay:** set mode 1 with length 0, load the words with LOAD\_BUFFER, then write the length. The words go from address 0 into the replay engine's TX FIFO as space allows.
+
+If a new late action lands on the same cycle the host clears LATE, LATE stays set. ERR holds sticky error bits, each cleared by writing 1 to it: [0] ILLEGAL (a reserved instruction; the engine halts), [1] TX\_OVERFLOW (PUSH\_TX to a full FIFO; the word is dropped), [2] RX\_UNDERFLOW (POP\_RX from an empty FIFO; it reads 0), [3] LOAD\_WHILE\_RUNNING (LOAD\_PROG while the engine runs; the write is ignored) and [4] BAD\_PINCFG (an OUT or SET window touches the input-only P8–P11, where writes do nothing). Any set bit raises the IRQ if enabled in IRQ\_EN. Direction writes to the output-only P12–P15 are ignored, since they are always outputs.
 
 ## Worked example: UART TX
 
-UART 8N1 at 115,200 baud is thirteen instructions, and every edge lands on its exact cycle however long the loop body takes.
+UART 8N1 at 115,200 baud is fourteen instructions, and every edge lands on its exact cycle however long the loop body takes.
 
 The config is P = 417 cycles (48 MHz / 115,200 = 416.67, so 0.08% slow), OUT and SET windows on P0, and OSR shifting right for LSB first.
 
 ```
         set    pins, 1     ; line idles high
+        set    pindirs, 1  ; drive the pin
 idle:   pull               ; wait for the next byte
         time   start       ; D <- now + P: re-anchor after idle time
 frame:  set    x, 7        ; 8 data bits

@@ -19,7 +19,7 @@ Directives set the engine config the program expects. The host writes it with th
     .jmp_pin n              the pin `jmp pin` tests
 
 A program that uses a pin window or `jmp pin` must give its directive; there is no default.
-    .od_mask m              open-drain pins
+    .od_mask m              open-drain pins, P0-P7 only (mask 0-0xFF)
     .out_shift left|right   OSR shift direction (left = MSB first)
     .in_shift left|right    ISR shift direction
     .autopull n             refill OSR after n bits (1-16); off if absent
@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 
 from . import isa
-from .consts import DATA_MASK, NUM_PINS, P_MASK, PROG_DEPTH, SCALE_MAX
+from .consts import BIDIR_PINS, NUM_PINS, P_MASK, PROG_DEPTH, SCALE_MAX
 from .engine import EngineConfig
 
 # =========================================================================
@@ -421,7 +421,7 @@ _DIRECTIVES: dict[str, Callable[[_Assembler, list[str]], tuple[str, object]]] = 
     ".set_pins": lambda a, ops: ("set_pins", a._window(ops, 8)),
     ".in_pins": lambda a, ops: ("in_pins", a._window(ops, 16)),
     ".jmp_pin": lambda a, ops: ("jmp_pin", a._one(ops, "jmp pin", 0, NUM_PINS - 1)),
-    ".od_mask": lambda a, ops: ("od_mask", a._one(ops, "open-drain mask", 0, DATA_MASK)),
+    ".od_mask": lambda a, ops: ("od_mask", a._one(ops, "open-drain mask", 0, BIDIR_PINS)),
     ".out_shift": lambda a, ops: ("out_shift_right", a._choice(ops, "left", "right")),
     ".in_shift": lambda a, ops: ("in_shift_right", a._choice(ops, "left", "right")),
     ".autopull": lambda a, ops: ("autopull", a._one(ops, "autopull threshold", 1, 16)),

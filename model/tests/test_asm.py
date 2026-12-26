@@ -200,6 +200,7 @@ def test_directives():
         (".period 0x1000000", 1, "period must be"),
         (".set_pins 0, 9", 1, "pin count"),
         (".out_pins 15, 2", 1, "runs past"),
+        (".od_mask 0x100", 1, "open-drain mask must be in 0..255"),
         (".late never", 1, "expected flag or halt"),
         (".define 1x 2", 1, "expected .define NAME value"),
         ("push\n" * 257, 257, "longer than 256"),
@@ -237,7 +238,7 @@ def test_programs_round_trip(path):
 
 def test_uart_tx():
     prog = assemble((PROGRAMS / "uart_tx.asm").read_text())
-    assert len(prog.words) == 13
+    assert len(prog.words) == 14
     assert prog.config.period == 417
     assert prog.instrs[prog.labels["bit"]] == isa.OutInstr(isa.OutDest.PINS, 1, at=True)
 

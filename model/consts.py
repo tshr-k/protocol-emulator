@@ -44,7 +44,7 @@ INPUT_LATENCY = 2
 GLITCH_FILTER_SAMPLES = 3
 GLITCH_FILTER_LATENCY = 1
 
-# The matcher's TRIG output changes exactly this many cycles after the final matching byte is
+# The matcher's TRIG output changes exactly this many cycles after the final matching word is
 # pushed into the watched engine's RX path.
 MATCH_TRIG_LATENCY = 2
 
@@ -55,6 +55,7 @@ MATCH_TRIG_LATENCY = 2
 
 NUM_ENGINES = 2
 NUM_PINS = 16    # engine-visible pins P0-P15
+BIDIR_PINS = 0x00FF        # P0-P7 (uio[7:0]); the only pins that can be open-drain
 INPUT_ONLY_PINS = 0x0F00   # P8-P11 (ui_in[7:4])
 OUTPUT_ONLY_PINS = 0xF000  # P12-P15 (uo_out[7:4]); always outputs, so direction writes are ignored
 NUM_EVENTS = 4   # event flags shared by both engines
@@ -83,6 +84,6 @@ CAPTURE_QUEUE_DEPTH = 4       # entries (one per cycle with events) waiting to b
 OVERFLOW_RESUME_BYTES = 256   # after an overflow, capture resumes once this much of the buffer is free
 SYNC_INTERVAL = 4096  # the stream carries an absolute-time SYNC record at least this many records apart
 
-MATCH_MAX_LEN = 4     # the matcher compares the last 1-4 bytes pushed
+MATCH_WINDOW_BITS = 32  # the matcher compares the last 32 bits pushed, whatever the word size
 
 SPI_MIN_DIVISOR = 8   # inputs are sampled by clk, so the host SPI clock must be at most clk / 8 (6 MHz)

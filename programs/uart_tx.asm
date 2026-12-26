@@ -7,6 +7,7 @@
 .out_shift right        ; LSB first
 
         set    pins, 1     ; line idles high
+        set    pindirs, 1  ; drive the pin
 idle:   pull               ; wait for the next byte
         time   start       ; D <- now + P: re-anchor after idle time
 frame:  set    x, 7        ; 8 data bits

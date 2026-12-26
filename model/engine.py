@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 from . import isa, stream
 from .consts import (
+    BIDIR_PINS,
     CRC_BITS,
     DATA_BITS,
     DATA_MASK,
@@ -32,6 +33,7 @@ from .consts import (
     P_MASK,
     PC_CHANGE_CYCLES,
     PROG_DEPTH,
+    SCALE_MAX,
 )
 
 # FLAGS bits, as MOV source FLAGS reads them
@@ -76,6 +78,29 @@ class EngineConfig:
     autopush: int | None = None
     late_halt: bool = False
     scale: int = 0
+
+    def __post_init__(self) -> None:
+        # Reject only what the config registers can't hold. Legal but wrong configs are allowed, as on the
+        # chip: e.g. an OUT window on the input-only P8-P11 sets ERR_BAD_PINCFG instead.
+        checks = [
+            ("period", self.period, 0, P_MASK),
+            ("jmp_pin", self.jmp_pin, 0, NUM_PINS - 1),
+            ("od_mask", self.od_mask, 0, BIDIR_PINS),
+            ("autopull", self.autopull, 1, DATA_BITS),
+            ("autopush", self.autopush, 1, DATA_BITS),
+            ("scale", self.scale, 0, SCALE_MAX),
+        ]
+        for name, window, max_count in (
+            ("out_pins", self.out_pins, 16),
+            ("set_pins", self.set_pins, 8),
+            ("in_pins", self.in_pins, 16),
+        ):
+            if window is not None:
+                base, count = window
+                checks += [(f"{name} base", base, 0, NUM_PINS - 1), (f"{name} count", count, 1, max_count)]
+        for name, value, lo, hi in checks:
+            if value is not None and not lo <= value <= hi:
+                raise ValueError(f"{name} must be in {lo}..{hi}, got {value}")
 
 
 @dataclass(frozen=True)

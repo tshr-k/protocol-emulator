@@ -270,8 +270,8 @@ def _expected_uart_edges(byte: int, start: int, period: int) -> list[tuple[int, 
 def test_uart_tx_edges():
     b = EngineBench((PROGRAMS / "uart_tx.asm").read_text(), tx=[0x55])
     b.tick(5000)
-    # `time start` runs at cycle 2, so the start bit is at 2 + P
-    assert b.edges == _expected_uart_edges(0x55, start=2 + 417, period=417)
+    # `time start` runs at cycle 3, so the start bit is at 3 + P
+    assert b.edges == _expected_uart_edges(0x55, start=3 + 417, period=417)
 
 
 @pytest.mark.parametrize(("shift", "first_bit"), [("right", 1), ("left", 0)])
@@ -537,6 +537,34 @@ def test_load_while_running_is_ignored():
     e.run()
     e.tick(EngineIn(0))
     assert e.pc == 1  # `set pins, 1`, not the reset `jmp 0`
+
+
+@pytest.mark.parametrize(
+    ("field", "bad", "good"),
+    [
+        ("period", [-1, 1 << 24], [0, (1 << 24) - 1]),
+        ("jmp_pin", [-1, 16], [None, 0, 15]),
+        ("od_mask", [-1, 0x100], [0, 0xFF]),
+        ("autopull", [0, 17], [None, 1, 16]),
+        ("autopush", [0, 17], [None, 1, 16]),
+        ("scale", [-1, 8], [0, 7]),
+        ("out_pins", [(-1, 1), (16, 1), (0, 0), (0, 17)], [None, (0, 16), (15, 1)]),
+        ("set_pins", [(-1, 1), (16, 1), (0, 0), (0, 9)], [None, (0, 8), (15, 1)]),
+        ("in_pins", [(-1, 1), (16, 1), (0, 0), (0, 17)], [None, (0, 16), (15, 1)]),
+    ],
+)
+def test_config_rejects_only_what_registers_cannot_hold(field, bad, good):
+    for value in bad:
+        with pytest.raises(ValueError, match=field):
+            EngineConfig(**{field: value})
+    for value in good:
+        EngineConfig(**{field: value})
+
+
+def test_config_allows_window_that_wraps():
+    e = Engine()
+    e.configure(EngineConfig(out_pins=(14, 4)))  # P14, P15, P0, P1
+    assert e.errors == 0
 
 
 @pytest.mark.parametrize(
